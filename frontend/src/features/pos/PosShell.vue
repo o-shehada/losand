@@ -5,6 +5,7 @@ import { listIncomingTransfers } from "@/lib/api"
 import { pos } from "@/stores/pos"
 import { session, signOut } from "@/stores/session"
 import "./pos.css"
+import { vDragScroll } from "./dragScroll"
 
 const route = useRoute()
 const router = useRouter()
@@ -40,7 +41,7 @@ async function logout() {
 </script>
 
 <template>
-  <div class="pos-root flex flex-row-reverse w-full bg-pos-canvas" dir="rtl" style="height: 100dvh; overflow: hidden">
+  <div v-drag-scroll class="pos-root flex flex-row-reverse w-full bg-pos-canvas" dir="rtl" style="height: 100dvh; overflow: hidden">
     <!-- Sidebar nav (RTL → sits on the right) -->
     <aside class="flex flex-col items-center bg-pos-sidebar w-16 md:w-20 py-4 gap-2 border-l border-pos-border flex-shrink-0 relative z-20">
       <div class="w-10 h-10 md:w-12 md:h-12 bg-white rounded-xl2 flex items-center justify-center mb-3 shadow-md overflow-hidden">

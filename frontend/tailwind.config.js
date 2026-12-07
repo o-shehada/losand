@@ -1,5 +1,8 @@
 export default {
   content: ["./index.html", "./src/**/*.{vue,js}"],
+  // `hover:` utilities only apply on devices that can really hover, so taps on
+  // touch screens don't leave buttons/cards stuck in their hover style.
+  future: { hoverOnlyWhenSupported: true },
   theme: {
     extend: {
       fontFamily: {

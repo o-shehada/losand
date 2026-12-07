@@ -3,7 +3,9 @@ import { ref, reactive, computed, onMounted } from "vue"
 import { useRouter } from "vue-router"
 import { createOpeningShift } from "@/lib/api"
 import { pos, ensurePos, setShift } from "@/stores/pos"
+import { signOut } from "@/stores/session"
 import "./pos.css"
+import { vDragScroll } from "./dragScroll"
 
 const router = useRouter()
 const opening = reactive({}) // { [mode]: amount }
@@ -43,10 +45,15 @@ async function openShift() {
     submitting.value = false
   }
 }
+
+async function logout() {
+  await signOut()
+  router.replace("/login")
+}
 </script>
 
 <template>
-  <div class="pos-root flex items-center justify-center w-full bg-pos-canvas" dir="rtl" style="height: 100dvh">
+  <div v-drag-scroll class="pos-root flex items-center justify-center w-full bg-pos-canvas" dir="rtl" style="height: 100dvh">
     <div class="bg-pos-surface rounded-xl2 border border-pos-border shadow-lg w-full max-w-md p-6 m-4">
       <div class="flex items-center gap-3 mb-5">
         <div class="w-12 h-12 bg-pos-brand rounded-xl2 flex items-center justify-center shadow-md">
@@ -54,12 +61,12 @@ async function openShift() {
         </div>
         <div>
           <h1 class="font-extrabold text-gray-800 text-lg leading-tight">فتح الوردية</h1>
-          <p class="text-xs text-pos-muted font-semibold">{{ pos.config?.pos_profile || "…" }} · {{ pos.config?.company }}</p>
+          <p v-if="pos.config" class="text-xs text-pos-muted font-semibold">{{ pos.config.pos_profile }} · {{ pos.config.company }}</p>
         </div>
       </div>
 
-      <p class="text-xs font-extrabold text-gray-700 mb-2 pr-2 border-r-4 border-pos-brand">رصيد افتتاح الصندوق</p>
-      <div class="flex flex-col gap-3 mb-5">
+      <p v-if="pos.config" class="text-xs font-extrabold text-gray-700 mb-2 pr-2 border-r-4 border-pos-brand">رصيد افتتاح الصندوق</p>
+      <div v-if="pos.config" class="flex flex-col gap-3 mb-5">
         <label v-for="p in cashMethods" :key="p.mode_of_payment" class="flex items-center justify-between gap-3 bg-pos-canvas border border-pos-border rounded-xl px-3 py-2.5">
           <span class="text-sm font-bold text-gray-700 flex items-center gap-2"><i class="fa-solid fa-wallet text-pos-brand text-xs"></i> {{ p.mode_of_payment }}</span>
           <span class="flex items-center gap-1.5">
@@ -70,7 +77,7 @@ async function openShift() {
         <p v-if="!cashMethods.length" class="text-center text-pos-muted text-xs font-semibold py-4">لا توجد طريقة دفع نقدي في ملف نقاط البيع</p>
       </div>
 
-      <p v-if="error || pos.error" class="text-xs text-pos-danger font-bold mb-3 text-center">{{ error || pos.error }}</p>
+      <p v-if="error || pos.error" role="alert" class="text-xs text-pos-danger font-bold mb-3 text-center">{{ error || pos.error }}</p>
 
       <button
         @click="openShift"
@@ -79,6 +86,7 @@ async function openShift() {
       >
         <i class="fa-solid fa-unlock text-sm"></i> {{ submitting ? "جارٍ الفتح…" : "فتح الوردية وبدء البيع" }}
       </button>
+      <button v-if="pos.error" class="mt-3 w-full text-sm font-bold text-pos-muted" @click="logout">تسجيل الخروج</button>
     </div>
   </div>
 </template>

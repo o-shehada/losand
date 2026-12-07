@@ -9,9 +9,16 @@ export function ar(value) {
   return String(value)
 }
 
+// Amounts without padding zeros: 32 → "32", 12.5 → "12.5", 7.25 → "7.25".
+// Real fractions are kept (rounded to 3 places, LYD's precision), only the
+// trailing zeros go — "32.000" / "32.00" are never shown.
+export function amount(value) {
+  const n = Math.round(Number(value || 0) * 1000) / 1000
+  return String(Object.is(n, -0) ? 0 : n)
+}
+
 export function money(value) {
-  const n = Number(value)
-  return `${ar(n.toFixed(2))} ${CURRENCY}`
+  return `${ar(amount(value))} ${CURRENCY}`
 }
 
 // ---- Register: menu categories + products ----

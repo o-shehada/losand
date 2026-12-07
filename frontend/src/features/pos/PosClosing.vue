@@ -3,8 +3,9 @@ import { ref, reactive, onMounted } from "vue"
 import { useRouter } from "vue-router"
 import { getShiftSummary, closeShift } from "@/lib/api"
 import { pos, setShift } from "@/stores/pos"
-import { ar } from "./data"
+import { ar, amount } from "./data"
 import "./pos.css"
+import { vDragScroll } from "./dragScroll"
 
 const router = useRouter()
 const summary = ref(null)
@@ -28,7 +29,7 @@ onMounted(async () => {
 
 const diff = (r) => Number(counted[r.mode] || 0) - r.expected
 const money = (value) =>
-  `${Number(value || 0).toFixed(2)} ${summary.value?.currency_symbol || pos.config?.currency_symbol || "د.ل"}`
+  `${amount(value)} ${summary.value?.currency_symbol || pos.config?.currency_symbol || "د.ل"}`
 
 async function close() {
   error.value = ""
@@ -48,7 +49,7 @@ function newShift() {
 </script>
 
 <template>
-  <div class="pos-root flex items-center justify-center w-full bg-pos-canvas" dir="rtl" style="height: 100dvh; overflow-y: auto">
+  <div v-drag-scroll class="pos-root flex items-center justify-center w-full bg-pos-canvas" dir="rtl" style="height: 100dvh; overflow-y: auto">
     <div class="bg-pos-surface rounded-xl2 border border-pos-border shadow-lg w-full max-w-lg p-6 m-4">
       <!-- header -->
       <div class="flex items-center gap-3 mb-5">
@@ -112,7 +113,7 @@ function newShift() {
             <span class="col-span-4 text-sm font-bold text-gray-700">{{ r.mode }}</span>
             <span class="col-span-3 text-center text-xs font-bold text-pos-muted">{{ money(r.expected) }}</span>
             <input v-model.number="counted[r.mode]" type="number" dir="ltr" class="col-span-3 bg-pos-surface border border-pos-border rounded-lg px-2 py-1.5 text-sm font-bold text-gray-700 text-center focus:outline-none focus:border-pos-brand min-h-[36px]" />
-            <span class="col-span-2 text-center text-xs font-extrabold" :class="diff(r) === 0 ? 'text-pos-green' : diff(r) > 0 ? 'text-pos-brand-dark' : 'text-pos-danger'">{{ diff(r) > 0 ? "+" : "" }}{{ ar(diff(r).toFixed(2)) }}</span>
+            <span class="col-span-2 text-center text-xs font-extrabold" :class="diff(r) === 0 ? 'text-pos-green' : diff(r) > 0 ? 'text-pos-brand-dark' : 'text-pos-danger'">{{ diff(r) > 0 ? "+" : "" }}{{ ar(amount(diff(r))) }}</span>
           </div>
           <p v-if="!(summary?.reconciliation || []).length" class="text-center text-pos-muted text-xs font-semibold py-4">لا توجد حركات في هذه الوردية</p>
         </div>

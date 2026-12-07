@@ -10,8 +10,69 @@
   font-family: inherit;
 }
 
+/* ── Touch-screen friendliness ────────────────────────────────────────────
+   POS terminals are driven by fingers. Allow native panning/pinch but drop
+   the double-tap-zoom delay, kill the grey tap flash, and stop text
+   selection / image ghost-drags from hijacking a swipe (form fields stay
+   selectable). Drag-to-scroll for mouse-mode panels lives in dragScroll.js. */
+.pos-root {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.pos-root input,
+.pos-root textarea,
+.pos-root select,
+.pos-root [contenteditable="true"],
+.pos-root .select-text {
+  -webkit-user-select: text;
+  user-select: text;
+}
+.pos-root img {
+  -webkit-user-drag: none;
+}
+/* keep scroll chaining / pull-to-refresh / swipe-back out of the POS */
+body:has(.pos-root) {
+  overscroll-behavior: none;
+}
+.pos-root .overflow-y-auto,
+.pos-root .overflow-x-auto,
+.pos-root .overflow-auto {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.pos-root.pos-drag-scrolling,
+.pos-root.pos-drag-scrolling * {
+  cursor: grabbing !important;
+}
+
+/* Visible, finger-sized scrollbars (were hidden): an always-available
+   fallback and a cue that a list has more items below. */
 .pos-root ::-webkit-scrollbar {
-  display: none;
+  width: 10px;
+  height: 8px;
+}
+.pos-root ::-webkit-scrollbar-track {
+  background: transparent;
+}
+.pos-root ::-webkit-scrollbar-thumb {
+  background: rgba(140, 198, 63, 0.45);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+.pos-root ::-webkit-scrollbar-thumb:hover,
+.pos-root ::-webkit-scrollbar-thumb:active {
+  background: rgba(111, 168, 50, 0.75);
+  background-clip: padding-box;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .pos-root,
+  .pos-root * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(140, 198, 63, 0.6) transparent;
+  }
 }
 
 /* sidebar nav */
@@ -45,10 +106,14 @@
 .pos-order-card {
   transition: all 0.22s ease;
 }
-.pos-product-card:hover,
-.pos-order-card:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 8px 24px rgba(140, 198, 63, 0.18);
+/* lift-on-hover only for real hovering pointers; on touch it "sticks" after
+   a tap and jitters the grid while swiping */
+@media (hover: hover) and (pointer: fine) {
+  .pos-product-card:hover,
+  .pos-order-card:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 8px 24px rgba(140, 198, 63, 0.18);
+  }
 }
 
 .pos-btn:active {
@@ -123,8 +188,10 @@
 .pos-table-row {
   transition: all 0.18s ease;
 }
-.pos-table-row:hover {
-  background: #f0f8e8;
+@media (hover: hover) and (pointer: fine) {
+  .pos-table-row:hover {
+    background: #f0f8e8;
+  }
 }
 .pos-badge-instock {
   background: rgba(61, 170, 111, 0.12);
