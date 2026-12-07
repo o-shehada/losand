@@ -6,3 +6,4 @@
 # Patches added in this section will be executed after doctypes are migrated
 losand.patches.v1_0.migrate_raw_material_classification
 losand.patches.v1_0.assign_cost_centers
+losand.patches.v1_0.set_cashier_desk_default

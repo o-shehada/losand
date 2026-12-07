@@ -232,6 +232,8 @@ after_migrate = [
 # Request Events
 # ----------------
 before_request = ["losand.utils.portal_lang"]
+on_session_creation = "losand.pos_routing.remember_cashier_login"
+auth_hooks = ["losand.pos_routing.route_cashier"]
 # after_request = ["losand.utils.after_request"]
 
 # Job Events

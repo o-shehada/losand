@@ -40,8 +40,7 @@ export async function signIn(username, password) {
   session.loading = true
   session.error = ""
   try {
-    await login(username, password)
-    await refreshSession()
+    return await login(username, password)
   } catch (error) {
     session.error = error.message
     throw error

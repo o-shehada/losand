@@ -12,9 +12,16 @@ const username = ref("")
 const password = ref("")
 
 async function submit() {
-  await signIn(username.value, password.value)
-  // "/" resolves per-portal: manufacture redirects to /home, POS lands on register.
-  router.replace("/")
+  const result = await signIn(username.value, password.value)
+  const portalHome = router.resolve("/").href
+  if (result.message === "Password Reset") {
+    window.location.assign(result.redirect_to)
+  } else if (result.verification) {
+    window.location.assign("/login?redirect-to=" + encodeURIComponent(portalHome))
+  } else if (result.message === "Logged In" || result.message === "No App") {
+    // Reload the portal with the new user's CSRF token, POS profile and shift.
+    window.location.replace(result.home_page === "/los-andalus/pos" ? result.home_page : portalHome)
+  }
 }
 </script>
 
