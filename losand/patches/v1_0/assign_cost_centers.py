@@ -15,7 +15,7 @@ def _cost_center(name, company):
 	full = f"{name} - {abbr}"
 	if not frappe.db.exists("Cost Center", full):
 		parent = frappe.db.get_value(
-			"Cost Center", {"company": company, "is_group": 1, "parent_cost_center": ["in", ["", None]]}, "name"
+			"Cost Center", {"company": company, "is_group": 1, "parent_cost_center": ["is", "not set"]}, "name"
 		)
 		frappe.get_doc(
 			{
