@@ -3,12 +3,34 @@
   format (which crams the unit price under the qty and lists paid add-ons as
   loose top-level items).
 
+  Built for thermal roll printers printed silently (no preview):
+    • paper_mm is the roll width; the receipt is drawn (paper_mm - 8)mm wide.
+    • No CSS page size: the printer driver's roll paper (with its "cut / stop at
+      end of data" option) decides the length, so the roll stops after the
+      receipt. Margins are zero and the receipt is drawn at a fixed width.
+    • Amounts print without padding zeros, with the currency symbol (32 د.ل.,
+      not 32.000); a real fraction such as 12.5 is kept. Times are 12-hour.
+    • The same template feeds direct printing (losand/api/printing.py renders it
+      to an image for QZ Tray), so keep it free of JavaScript.
+    • Pure black, no greys (thermal heads render greys as faint dots) and system
+      fonts only (a web font would not have loaded yet when print fires).
+
   Add-ons are Items in the "POS Add-ons" Item Group (ADDON_GROUP in losand/api/pos.py)
   and submit_order() appends each base line immediately before its own add-on rows,
   so row order is the parent link — no extra field needed. An add-on attaches to the
   nearest preceding non-add-on row.
 #}
+{%- set paper_mm = 80 -%}
+{#- Short invoice number: ACC-SINV-2026-00007 → 00007; an amended copy keeps its
+    suffix (ACC-SINV-2026-00007-1 → 00007-1) so it can't be mistaken for the original. -#}
+{%- set _p = doc.name.split("-") -%}
+{%- set short_no = (_p[-2] ~ "-" ~ _p[-1]) if (doc.amended_from and _p|length > 1) else _p[-1] -%}
 {%- set addon_group = "POS Add-ons" -%}
+{%- set cur = frappe.db.get_value("Currency", doc.currency, "symbol") or doc.currency -%}
+{#- 32.000 → "32 د.ل.", 12.500 → "12.5 د.ل.": keeps real fractions, drops the padding zeros -#}
+{%- macro m(v) -%}{{ ("%.3f"|format((v or 0)|float)).rstrip("0").rstrip(".") }} {{ cur }}{%- endmacro -%}
+{#- 12-hour clock: 13:05:09 → 1:05 م, 09:30 → 9:30 ص -#}
+{%- macro t12(t) -%}{%- set p = (t|string).split('.')[0].split(':') -%}{%- set h = (p[0]|int) % 24 -%}{{ (h % 12) or 12 }}:{{ p[1] }} {{ "م" if h >= 12 else "ص" }}{%- endmacro -%}
 {%- set ns = namespace(groups=[]) -%}
 {%- for item in doc.items -%}
   {%- if item.item_group == addon_group and ns.groups -%}
@@ -18,105 +40,158 @@
   {%- endif -%}
 {%- endfor -%}
 
-<div style="font-family: 'Cairo', sans-serif; direction: rtl; text-align: right; padding: 10px; max-width: 320px; margin: 0 auto; color: #111;">
-  {% if letter_head %}{{ letter_head }}{% endif %}
+<style>
+  /* Tajawal, bundled with the app (losand/public/fonts/tajawal, OFL). Medium is
+     used as the normal weight: Regular prints too thin on thermal heads.
+     losand/api/printing.py points these URLs at the local files when it
+     renders the receipt image for direct (QZ Tray) printing. */
+  @font-face { font-family: "Tajawal"; font-weight: 400; src: url("/assets/losand/fonts/tajawal/Tajawal-Medium.ttf") format("truetype"); }
+  @font-face { font-family: "Tajawal"; font-weight: 700; src: url("/assets/losand/fonts/tajawal/Tajawal-Bold.ttf") format("truetype"); }
+  @font-face { font-family: "Tajawal"; font-weight: 800; src: url("/assets/losand/fonts/tajawal/Tajawal-ExtraBold.ttf") format("truetype"); }
+  /* No `size`: the printer's own roll paper sets the page. Forcing a CSS page
+     size made Chrome rotate the receipt sideways onto a long page. */
+  @page { margin: 0; }
+  html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+  .action-banner { display: none !important; }
+  .print-format-gutter { padding: 0 !important; background: #fff !important; }
+  .print-format {
+    padding: 0 !important; margin: 0 !important; min-height: 0 !important;
+    max-width: none !important; width: auto !important; border-radius: 0 !important;
+  }
+  .la-r, .la-r * { box-sizing: border-box; }
+  .la-r {
+    width: {{ paper_mm - 8 }}mm; margin: 0 auto; padding: 3mm 4mm 3mm;
+    direction: rtl; text-align: right; color: #000;
+    font-family: "Tajawal", Tahoma, Arial, sans-serif; font-size: 13px; line-height: 1.15;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .la-r p { margin: 0 !important; }
+  .la-r table { width: 100%; border-collapse: collapse; margin: 0; font-size: inherit; }
+  /* Frappe's "Redesign" print style (Print Settings) forces
+     `.print-format td, .print-format th { padding: 10px !important }` on every
+     print. Every cell padding below is therefore `!important` with a more
+     specific selector, so this receipt keeps its own compact spacing. */
+  .la-r table td, .la-r table th { padding: 0 !important; vertical-align: top; }
+  .la-r .c { text-align: center; }
+  .la-r .l { text-align: left; white-space: nowrap; }
+  .la-r .b { font-weight: bold; }
+  .la-r .hr { border-top: 1px dashed #000; margin: 1mm 0; }
+  .la-r .hr2 { border-top: 2px solid #000; margin: 1mm 0; }
+  .la-r .brand { font-size: 17px; font-weight: bold; }
+  .la-r table.head td { vertical-align: middle !important; }
+  .la-r table.head td.logo { width: 13mm; }
+  .la-r table.head img { display: block; width: 13mm; height: auto; }
+  .la-r .title { font-size: 13px; font-weight: bold; }
+  .la-r .meta td { font-size: 11px; line-height: 1.3; padding: 0.3mm 0 !important; }
+  .la-r .item td { padding-top: 0.8mm !important; }
+  .la-r .item:first-child td { padding-top: 0 !important; }
+  .la-r .name { font-weight: bold; }
+  .la-r .sub td { font-size: 11px; }
+  .la-r table td.ind { padding-right: 3mm !important; }
+    .la-r .grand { border: 2px solid #000; margin: 1mm 0; font-size: 16px; font-weight: 800; }
+  .la-r table.grand td { padding: 0.8mm 2mm !important; }
+  .la-r .thanks { font-size: 12px; font-weight: bold; }
+</style>
 
-  <h2 style="text-align:center; margin:0 0 2px; font-size:18px;">{{ doc.company }}</h2>
-  <p style="text-align:center; margin:0 0 10px; font-size:13px; font-weight:bold;">
-    {{ doc.select_print_heading or "فاتورة" }}
-  </p>
+<div class="la-r" id="la-receipt">
+  {% if letter_head %}<div class="c">{{ letter_head }}</div>{% endif %}
 
-  <table style="width:100%; font-size:11px; margin-bottom:8px;">
-    <tr><td style="padding:1px 0;">رقم الفاتورة</td><td style="text-align:left; font-weight:bold;">{{ doc.name }}</td></tr>
-    <tr><td style="padding:1px 0;">الكاشير</td><td style="text-align:left;">{{ frappe.db.get_value("User", doc.owner, "full_name") or doc.owner }}</td></tr>
-    <tr><td style="padding:1px 0;">العميل</td><td style="text-align:left;">{{ doc.customer_name }}</td></tr>
-    {% if doc.po_no %}<tr><td style="padding:1px 0;">الطاولة</td><td style="text-align:left;">{{ doc.po_no }}</td></tr>{% endif %}
+  {# Logo on the top left (last cell in RTL). An empty cell of the same width
+     on the right keeps the name + heading centred on the whole receipt.
+     losand-logo-print.png is a small pure black/white copy of losand-logo.jpg
+     made for thermal heads. #}
+  <table class="head">
     <tr>
-      <td style="padding:1px 0;">التاريخ</td>
-      <td style="text-align:left;">{{ doc.get_formatted("posting_date") }} — {{ (doc.posting_time|string).split('.')[0] }}</td>
+      <td class="logo"></td>
+      <td class="c">
+        <p class="brand">{{ doc.company }}</p>
+        <p class="title">{{ doc.select_print_heading or "فاتورة" }}</p>
+      </td>
+      <td class="logo"><img src="/assets/losand/images/losand-logo-print.png" alt=""></td>
     </tr>
   </table>
 
-  <table style="width:100%; border-collapse:collapse; font-size:12px;">
-    <thead>
-      <tr style="border-top:1px solid #000; border-bottom:1px solid #000;">
-        <th style="text-align:right; padding:5px 0; font-weight:bold;">الصنف</th>
-        <th style="text-align:center; padding:5px 2px; font-weight:bold; width:34px;">الكمية</th>
-        <th style="text-align:left; padding:5px 2px; font-weight:bold; width:62px;">السعر</th>
-        <th style="text-align:left; padding:5px 0; font-weight:bold; width:70px;">الإجمالي</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for group in ns.groups %}
-      {% set row = group["base"] %}
+  <div class="hr"></div>
+
+  <table class="meta">
+    <tr><td>رقم الفاتورة</td><td class="l b">{{ short_no }}</td></tr>
+    <tr>
+      <td>التاريخ</td>
+      <td class="l">{{ doc.get_formatted("posting_date") }} — {{ t12(doc.posting_time) }}</td>
+    </tr>
+    <tr><td>الكاشير</td><td class="l">{{ frappe.db.get_value("User", doc.owner, "full_name") or doc.owner }}</td></tr>
+    <tr><td>العميل</td><td class="l">{{ doc.customer_name }}</td></tr>
+    {% if doc.po_no %}<tr><td>الطاولة</td><td class="l b">{{ doc.po_no }}</td></tr>{% endif %}
+  </table>
+
+  <div class="hr2"></div>
+
+  {# One block per sold item: name + line total, then "qty × unit price",
+     then its kitchen note and add-ons indented underneath. Two lines per item
+     reads better on a 72mm roll than four squeezed columns. #}
+  <table>
+    {% for group in ns.groups %}
+    {% set row = group["base"] %}
+    <tbody class="item">
       <tr>
-        <td style="padding:6px 0 0;">{{ row.item_name }}</td>
+        <td class="name">{{ row.item_name }}</td>
+        <td class="l b">{{ m(row.amount) }}</td>
+      </tr>
+      {% if row.qty != 1 %}
+      <tr class="sub">
         {# %g drops the trailing zeros Frappe's float precision adds (2.000 → 2, 1.5 stays 1.5) #}
-        <td style="text-align:center; padding:6px 2px 0;">{{ "%g"|format(row.qty) }}</td>
-        <td style="text-align:left; padding:6px 2px 0; white-space:nowrap;">{{ row.get_formatted("rate") }}</td>
-        <td style="text-align:left; padding:6px 0 0; white-space:nowrap;">{{ row.get_formatted("amount") }}</td>
-      </tr>
-      {% if row.losand_kitchen_note %}
-      <tr>
-        <td colspan="4" style="padding:1px 10px 0 0; font-size:10px; color:#666;">— {{ row.losand_kitchen_note }}</td>
+        <td colspan="2">{{ "%g"|format(row.qty) }} × {{ m(row.rate) }}</td>
       </tr>
       {% endif %}
+      {% if row.losand_kitchen_note %}
+      <tr class="sub"><td colspan="2" class="ind">— {{ row.losand_kitchen_note }}</td></tr>
+      {% endif %}
       {% for addon in group["addons"] %}
-      <tr style="color:#555;">
-        <td style="padding:1px 10px 0 0; font-size:11px;">+ {{ addon.item_name }}</td>
-        <td style="text-align:center; padding:1px 2px 0; font-size:11px;">{{ "%g"|format(addon.qty) }}</td>
-        <td style="text-align:left; padding:1px 2px 0; font-size:11px; white-space:nowrap;">{{ addon.get_formatted("rate") }}</td>
-        <td style="text-align:left; padding:1px 0 0; font-size:11px; white-space:nowrap;">{{ addon.get_formatted("amount") }}</td>
+      <tr class="sub">
+        <td class="ind">+ {{ addon.item_name }}{% if addon.qty != 1 %} ×{{ "%g"|format(addon.qty) }}{% endif %}</td>
+        <td class="l">{{ m(addon.amount) }}</td>
       </tr>
       {% endfor %}
-      <tr><td colspan="4" style="border-bottom:1px dashed #ccc; padding-top:6px;"></td></tr>
-      {% endfor %}
     </tbody>
+    {% endfor %}
   </table>
 
-  <table style="width:100%; font-size:12px; margin-top:8px;">
-    <tr>
-      <td style="padding:2px 0;">المجموع</td>
-      <td style="text-align:left;">{{ doc.get_formatted("total") }}</td>
-    </tr>
+  <div class="hr"></div>
+
+  {% set has_tax = doc.taxes | selectattr("tax_amount") | list %}
+  {% if doc.discount_amount or has_tax %}
+  <table class="totals">
+    <tr><td>المجموع</td><td class="l">{{ m(doc.total) }}</td></tr>
     {% if doc.discount_amount %}
-    <tr>
-      <td style="padding:2px 0;">الخصم</td>
-      <td style="text-align:left;">−{{ doc.get_formatted("discount_amount") }}</td>
-    </tr>
+    <tr><td>الخصم</td><td class="l">−{{ m(doc.discount_amount) }}</td></tr>
     {% endif %}
     {% for tax in doc.taxes %}
       {% if tax.tax_amount %}
-      <tr>
-        <td style="padding:2px 0;">{{ tax.description }}</td>
-        <td style="text-align:left;">{{ tax.get_formatted("tax_amount") }}</td>
-      </tr>
+      <tr><td>{{ tax.description }}</td><td class="l">{{ m(tax.tax_amount) }}</td></tr>
       {% endif %}
     {% endfor %}
-    <tr style="border-top:1px solid #000; font-weight:bold; font-size:14px;">
-      <td style="padding:5px 0;">الإجمالي النهائي</td>
-      <td style="text-align:left; padding:5px 0;">
-        {{ doc.get_formatted("rounded_total") if doc.rounded_total else doc.get_formatted("grand_total") }}
-      </td>
+  </table>
+  {% endif %}
+
+  <table class="grand">
+    <tr>
+      <td>الإجمالي</td>
+      <td class="l">{{ m(doc.rounded_total or doc.grand_total) }}</td>
     </tr>
   </table>
 
   {% if doc.payments %}
-  <table style="width:100%; font-size:12px; margin-top:6px; border-top:1px dashed #999;">
-    {% for pay in doc.payments %}
-    <tr>
-      <td style="padding:3px 0;">{{ _(pay.mode_of_payment) }}</td>
-      <td style="text-align:left;">{{ pay.get_formatted("amount") }}</td>
-    </tr>
-    {% endfor %}
+  <table class="totals">
+    {% for pay in doc.payments %}{% if pay.amount %}
+    <tr><td>{{ _(pay.mode_of_payment) }}</td><td class="l">{{ m(pay.amount) }}</td></tr>
+    {% endif %}{% endfor %}
     {% if doc.change_amount %}
-    <tr style="font-weight:bold;">
-      <td style="padding:3px 0;">الباقي للعميل</td>
-      <td style="text-align:left;">{{ doc.get_formatted("change_amount") }}</td>
-    </tr>
+    <tr class="b"><td>الباقي للعميل</td><td class="l">{{ m(doc.change_amount) }}</td></tr>
     {% endif %}
   </table>
   {% endif %}
 
-  <p style="text-align:center; margin:14px 0 0; font-size:12px; font-weight:bold;">شكراً لزيارتكم</p>
+  <div class="hr"></div>
+  <p class="c thanks">شكراً لزيارتكم</p>
 </div>
+

@@ -3,6 +3,8 @@ import { ref, computed, onMounted } from "vue"
 import { useRouter } from "vue-router"
 import { getShiftInvoices, returnInvoice, editInvoice, cancelInvoice } from "@/lib/api"
 import { pos } from "@/stores/pos"
+import { amount } from "./data"
+import { printDocument } from "./printing"
 import { setPendingEdit } from "@/stores/pendingEdit"
 
 const router = useRouter()
@@ -44,7 +46,7 @@ const visibleInvoices = computed(() => {
 
 const isManager = () => !!pos.config?.is_pos_manager
 const formatMoney = (value) =>
-  `${Number(value || 0).toFixed(2)} ${pos.config?.currency_symbol || pos.config?.currency || "د.ل"}`
+  `${amount(value)} ${pos.config?.currency_symbol || pos.config?.currency || "د.ل"}`
 
 async function load() {
   loading.value = true
@@ -60,13 +62,7 @@ async function load() {
 onMounted(load)
 
 function printInvoice(name) {
-  const params = new URLSearchParams({
-    doctype: "Sales Invoice",
-    name,
-    format: pos.config?.print_format,
-    trigger_print: "1",
-  })
-  window.open(`/printview?${params.toString()}`, "_blank")
+  printDocument({ doctype: "Sales Invoice", name, format: pos.config?.print_format, letterhead: pos.config?.letter_head, role: "receipt" })
 }
 
 // Return/edit/cancel reverse a submitted invoice's stock+GL impact — require an

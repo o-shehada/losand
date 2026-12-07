@@ -1,32 +1,81 @@
-<div style="font-family: 'Cairo', sans-serif; direction: rtl; text-align: right; padding: 10px; max-width: 320px; margin: 0 auto;">
-  <h2 style="text-align:center; margin:0 0 4px; font-size:20px;">تذكرة المطبخ</h2>
-  <p style="text-align:center; margin:0 0 10px; font-size:12px; color:#555;">
-    #{{ doc.name }} — {{ doc.posting_date }} {{ (doc.posting_time|string).split('.')[0] if doc.posting_time else "" }}
-  </p>
-  {% if doc.po_no %}
-  <p style="font-weight:bold; font-size:16px; margin:0 0 10px; border:1px solid #000; padding:4px 8px; display:inline-block;">
-    الطاولة: {{ doc.po_no }}
-  </p>
-  {% endif %}
-  <table style="width:100%; border-collapse: collapse;">
-    <thead>
-      <tr style="border-bottom: 2px solid #000;">
-        <th style="text-align:right; padding:4px 0; font-size:13px;">الصنف</th>
-        <th style="text-align:center; padding:4px 0; font-size:13px;">الكمية</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for row in doc.items %}
-      <tr style="border-bottom: 1px dashed #999;">
-        <td style="padding:6px 4px 6px 0; font-size:16px; font-weight:bold;">
-          {{ row.item_name }}
-          {% if row.losand_kitchen_note %}
-          <div style="font-size:12px; font-weight:normal; color:#333; margin-top:2px;">— {{ row.losand_kitchen_note }}</div>
-          {% endif %}
-        </td>
-        <td style="text-align:center; padding:6px 0; font-size:16px; font-weight:bold;">{{ row.qty | int }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
+{#
+  No-price prep ticket for the kitchen. Same thermal-roll rules as
+  pos_invoice.html: paper_mm is the roll width, no CSS page size (the printer's
+  roll paper decides the length), zero margins. Big, pure-black type — it is
+  read from a distance.
+#}
+{%- set paper_mm = 80 -%}
+{#- Short invoice number: ACC-SINV-2026-00007 → 00007; an amended copy keeps its
+    suffix (ACC-SINV-2026-00007-1 → 00007-1) so it can't be mistaken for the original. -#}
+{%- set _p = doc.name.split("-") -%}
+{%- set short_no = (_p[-2] ~ "-" ~ _p[-1]) if (doc.amended_from and _p|length > 1) else _p[-1] -%}
+{#- 12-hour clock: 13:05:09 → 1:05 م, 09:30 → 9:30 ص -#}
+{%- macro t12(t) -%}{%- set p = (t|string).split('.')[0].split(':') -%}{%- set h = (p[0]|int) % 24 -%}{{ (h % 12) or 12 }}:{{ p[1] }} {{ "م" if h >= 12 else "ص" }}{%- endmacro -%}
+<style>
+  /* Tajawal, bundled with the app (losand/public/fonts/tajawal, OFL). Medium is
+     used as the normal weight: Regular prints too thin on thermal heads.
+     losand/api/printing.py points these URLs at the local files when it
+     renders the receipt image for direct (QZ Tray) printing. */
+  @font-face { font-family: "Tajawal"; font-weight: 400; src: url("/assets/losand/fonts/tajawal/Tajawal-Medium.ttf") format("truetype"); }
+  @font-face { font-family: "Tajawal"; font-weight: 700; src: url("/assets/losand/fonts/tajawal/Tajawal-Bold.ttf") format("truetype"); }
+  @font-face { font-family: "Tajawal"; font-weight: 800; src: url("/assets/losand/fonts/tajawal/Tajawal-ExtraBold.ttf") format("truetype"); }
+  /* No `size`: the printer's own roll paper sets the page. Forcing a CSS page
+     size made Chrome rotate the receipt sideways onto a long page. */
+  @page { margin: 0; }
+  html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+  .action-banner { display: none !important; }
+  .print-format-gutter { padding: 0 !important; background: #fff !important; }
+  .print-format {
+    padding: 0 !important; margin: 0 !important; min-height: 0 !important;
+    max-width: none !important; width: auto !important; border-radius: 0 !important;
+  }
+  .la-k, .la-k * { box-sizing: border-box; }
+  .la-k {
+    width: {{ paper_mm - 8 }}mm; margin: 0 auto; padding: 3mm 4mm 3mm;
+    direction: rtl; text-align: right; color: #000;
+    font-family: "Tajawal", Tahoma, Arial, sans-serif; font-size: 14px; line-height: 1.15;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .la-k p { margin: 0 !important; }
+  .la-k .head { text-align: center; font-size: 19px; font-weight: bold; }
+  .la-k .meta { text-align: center; font-size: 13px; }
+  .la-k .table-no {
+    text-align: center; font-size: 22px; font-weight: bold;
+    border: 2px solid #000; padding: 0.5mm; margin: 1mm 0 0;
+  }
+  .la-k .hr2 { border-top: 2px solid #000; margin: 1mm 0; }
+  .la-k table { width: 100%; border-collapse: collapse; margin: 0; }
+  /* Frappe's "Redesign" print style (Print Settings) forces
+     `.print-format td, .print-format th { padding: 10px !important }` on every
+     print. Every cell padding below is therefore `!important` with a more
+     specific selector, so this receipt keeps its own compact spacing. */
+  .la-k table td, .la-k table th { vertical-align: middle; padding: 0.8mm 0 !important; border-bottom: 1px dashed #000; }
+  .la-k tr:last-child td { border-bottom: 0; }
+  .la-k .qty { width: 12mm; text-align: center; font-size: 20px; font-weight: bold; }
+  .la-k .name { font-size: 16px; font-weight: bold; }
+  .la-k .note { font-size: 13px; font-weight: normal; }
+</style>
+
+<div class="la-k" id="la-receipt">
+  <p class="head">تذكرة المطبخ</p>
+  <p class="meta"><span dir="ltr">#{{ short_no }}</span></p>
+  <p class="meta">{{ doc.get_formatted("posting_date") }} — {{ t12(doc.posting_time) if doc.posting_time else "" }}</p>
+  {% if doc.po_no %}<p class="table-no">الطاولة: {{ doc.po_no }}</p>{% endif %}
+
+  <div class="hr2"></div>
+
+  <table>
+    {% for row in doc.items %}
+    <tr>
+      <td class="name">
+        {{ row.item_name }}
+        {% if row.losand_kitchen_note %}<div class="note">— {{ row.losand_kitchen_note }}</div>{% endif %}
+      </td>
+      <td class="qty">{{ "%g"|format(row.qty) }}</td>
+    </tr>
+    {% endfor %}
   </table>
+
+  <div class="hr2"></div>
 </div>
+

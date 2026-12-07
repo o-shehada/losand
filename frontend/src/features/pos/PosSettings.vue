@@ -1,8 +1,69 @@
 <script setup>
-import { computed, onMounted } from "vue"
+import { computed, onMounted, ref, watch } from "vue"
 import { ensurePos, pos } from "@/stores/pos"
+import {
+  connectQz,
+  downloadCertificate,
+  findPrinters,
+  printTestPage,
+  qzSettings,
+  qzState,
+  saveQzSettings,
+} from "./qz"
 
-onMounted(ensurePos)
+onMounted(() => {
+  ensurePos()
+  if (qzSettings.enabled) findPrinters().catch(() => {})
+})
+
+// ---- Direct printing (QZ Tray) — saved on this machine only ----
+watch(qzSettings, saveQzSettings, { deep: true })
+const qzBusy = ref(false)
+const qzMessage = ref("")
+const printerWidths = [
+  { dots: 576, label: "80 مم" },
+  { dots: 384, label: "58 مم" },
+]
+
+async function refreshPrinters() {
+  qzBusy.value = true
+  qzMessage.value = ""
+  try {
+    await findPrinters()
+    if (!qzState.connected) qzMessage.value = "تعذّر الاتصال ببرنامج QZ Tray — تأكد أنه مثبّت ويعمل على هذا الجهاز."
+  } catch (e) {
+    qzMessage.value = e.message || String(e)
+  } finally {
+    qzBusy.value = false
+  }
+}
+
+async function testPrint(printer) {
+  if (!printer) return
+  qzBusy.value = true
+  qzMessage.value = ""
+  try {
+    await printTestPage(printer)
+    qzMessage.value = `تم إرسال صفحة اختبار إلى ${printer}`
+  } catch (e) {
+    qzMessage.value = e.message || String(e)
+  } finally {
+    qzBusy.value = false
+  }
+}
+
+async function getCertificate() {
+  try {
+    await downloadCertificate()
+  } catch (e) {
+    qzMessage.value = e.message || String(e)
+  }
+}
+
+watch(
+  () => qzSettings.enabled,
+  (on) => on && !qzState.connected && connectQz().then(() => qzState.connected && refreshPrinters()),
+)
 
 const operationalSettings = computed(() => [
   { key: "hide_unavailable_items", label: "إخفاء الأصناف غير المتوفرة" },
@@ -80,6 +141,114 @@ const editProfileUrl = computed(() =>
     </div>
 
     <div v-else class="grid grid-cols-1 xl:grid-cols-2 gap-4 max-w-6xl mx-auto">
+      <!-- Direct printing (QZ Tray) — per machine -->
+      <section class="bg-pos-surface rounded-xl2 border border-pos-border shadow-sm overflow-hidden xl:col-span-2">
+        <div class="pos-section-title-bar px-4 py-3 flex items-center justify-between gap-3">
+          <div>
+            <h2 class="font-extrabold text-gray-800 text-sm">الطباعة المباشرة (QZ Tray)</h2>
+            <p class="text-[11px] text-pos-muted font-semibold">طباعة فورية بدون نافذة، بطول الإيصال فقط مع القص — الإعداد محفوظ على هذا الجهاز</p>
+          </div>
+          <span
+            class="text-[11px] font-extrabold px-2.5 py-1 rounded-full whitespace-nowrap"
+            :class="qzState.connected ? 'bg-pos-green-light text-pos-green' : qzState.connecting ? 'bg-pos-amber-light text-pos-amber' : 'bg-pos-canvas text-pos-muted'"
+          >
+            {{ qzState.connected ? "متصل" : qzState.connecting ? "جارٍ الاتصال…" : "غير متصل" }}
+          </span>
+        </div>
+
+        <div class="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+          <label class="flex items-center justify-between gap-3 md:col-span-2">
+            <span class="text-sm font-bold text-gray-700">تفعيل الطباعة المباشرة على هذا الجهاز</span>
+            <span class="pos-toggle">
+              <input type="checkbox" v-model="qzSettings.enabled" />
+              <span class="pos-toggle-slider"></span>
+            </span>
+          </label>
+
+          <template v-if="qzSettings.enabled">
+            <div>
+              <p class="text-xs font-bold text-pos-muted mb-1">طابعة الإيصال</p>
+              <div class="flex gap-2">
+                <select v-model="qzSettings.receiptPrinter" class="flex-1 min-h-[44px] rounded-xl border border-pos-border bg-pos-canvas px-3 text-sm font-bold">
+                  <option value="">— اختر الطابعة —</option>
+                  <option v-if="qzSettings.receiptPrinter && !qzState.printers.includes(qzSettings.receiptPrinter)" :value="qzSettings.receiptPrinter">{{ qzSettings.receiptPrinter }}</option>
+                  <option v-for="p in qzState.printers" :key="p" :value="p">{{ p }}</option>
+                </select>
+                <button
+                  type="button"
+                  :disabled="qzBusy || !qzSettings.receiptPrinter"
+                  @click="testPrint(qzSettings.receiptPrinter)"
+                  class="pos-btn min-h-[44px] px-3 rounded-xl border border-pos-border bg-pos-surface text-xs font-extrabold text-gray-700 disabled:opacity-50"
+                >اختبار</button>
+              </div>
+            </div>
+
+            <div>
+              <p class="text-xs font-bold text-pos-muted mb-1">طابعة المطبخ</p>
+              <div class="flex gap-2">
+                <select v-model="qzSettings.kitchenPrinter" class="flex-1 min-h-[44px] rounded-xl border border-pos-border bg-pos-canvas px-3 text-sm font-bold">
+                  <option value="">نفس طابعة الإيصال</option>
+                  <option v-if="qzSettings.kitchenPrinter && !qzState.printers.includes(qzSettings.kitchenPrinter)" :value="qzSettings.kitchenPrinter">{{ qzSettings.kitchenPrinter }}</option>
+                  <option v-for="p in qzState.printers" :key="p" :value="p">{{ p }}</option>
+                </select>
+                <button
+                  type="button"
+                  :disabled="qzBusy || !(qzSettings.kitchenPrinter || qzSettings.receiptPrinter)"
+                  @click="testPrint(qzSettings.kitchenPrinter || qzSettings.receiptPrinter)"
+                  class="pos-btn min-h-[44px] px-3 rounded-xl border border-pos-border bg-pos-surface text-xs font-extrabold text-gray-700 disabled:opacity-50"
+                >اختبار</button>
+              </div>
+            </div>
+
+            <div>
+              <p class="text-xs font-bold text-pos-muted mb-1">عرض ورق الطابعة</p>
+              <div class="flex gap-2">
+                <button
+                  v-for="w in printerWidths"
+                  :key="w.dots"
+                  type="button"
+                  @click="qzSettings.dots = w.dots"
+                  class="pos-btn flex-1 min-h-[44px] rounded-xl border text-sm font-extrabold"
+                  :class="qzSettings.dots === w.dots ? 'bg-pos-brand text-white border-pos-brand' : 'bg-pos-canvas text-gray-700 border-pos-border'"
+                >{{ w.label }}</button>
+              </div>
+            </div>
+
+            <label class="flex items-center justify-between gap-3 self-end min-h-[44px]">
+              <span class="text-sm font-bold text-gray-700">قص الورق بعد كل إيصال</span>
+              <span class="pos-toggle">
+                <input type="checkbox" v-model="qzSettings.cut" />
+                <span class="pos-toggle-slider"></span>
+              </span>
+            </label>
+
+            <div class="md:col-span-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                :disabled="qzBusy"
+                @click="refreshPrinters"
+                class="pos-btn bg-pos-brand text-white text-xs font-extrabold px-4 rounded-xl min-h-[44px] flex items-center gap-2 disabled:opacity-60"
+              >
+                <i class="fa-solid" :class="qzBusy ? 'fa-spinner fa-spin' : 'fa-rotate'"></i>
+                البحث عن الطابعات
+              </button>
+              <button
+                type="button"
+                @click="getCertificate"
+                class="pos-btn bg-pos-surface border border-pos-border text-gray-700 text-xs font-extrabold px-4 rounded-xl min-h-[44px] flex items-center gap-2"
+              >
+                <i class="fa-solid fa-certificate"></i>
+                تنزيل شهادة الثقة (override.crt)
+              </button>
+            </div>
+          </template>
+
+          <p v-if="qzMessage || qzState.error" class="md:col-span-2 text-xs font-bold rounded-xl px-3 py-2 bg-pos-canvas text-gray-700 select-text">
+            {{ qzMessage || qzState.error }}
+          </p>
+        </div>
+      </section>
+
       <section class="bg-pos-surface rounded-xl2 border border-pos-border shadow-sm overflow-hidden">
         <div class="pos-section-title-bar px-4 py-3">
           <h2 class="font-extrabold text-gray-800 text-sm">سلوك الأصناف والمخزون</h2>

@@ -112,6 +112,7 @@ after_migrate = [
 	"losand.setup.upload_wiki_images.run",
 	"losand.setup.publish_manufacturing_wiki.run",
 	"losand.setup.publish_print_formats.run",
+	"losand.setup.qz_certificate.run",
 ]
 
 # Fixtures

@@ -41,6 +41,10 @@ def _publish(name, filename):
 	doc.html = _html(filename)
 	doc.disabled = 0
 	doc.standard = "No"
+	# Thermal-roll receipts: the templates draw their own edges and size the page
+	# to the receipt, so the PDF path (wkhtmltopdf) must not add 15mm margins.
+	for side in ("top", "bottom", "left", "right"):
+		doc.set(f"margin_{side}", 0)
 
 	if doc.is_new():
 		doc.insert(ignore_permissions=True)
