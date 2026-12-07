@@ -25,8 +25,17 @@ OVERRIDES = {
 
 def run():
 	for source, translated in OVERRIDES.items():
-		name = frappe.db.get_value(
-			"Translation", {"language": LANG, "source_text": source, "context": ["in", ["", None]]}, "name"
+		# `context in ("", None)` never matches NULL in SQL, so filter context in Python;
+		# otherwise every migrate inserts another duplicate row.
+		name = next(
+			(
+				t.name
+				for t in frappe.get_all(
+					"Translation", filters={"language": LANG, "source_text": source}, fields=["name", "context"]
+				)
+				if not t.context
+			),
+			None,
 		)
 		if name:
 			doc = frappe.get_doc("Translation", name)
