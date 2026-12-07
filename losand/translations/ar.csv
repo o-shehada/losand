@@ -157,3 +157,10 @@
 "No POS Profile is assigned to this user.","لا يوجد ملف نقطة بيع مخصص لهذا المستخدم."
 "Warehouse {0} does not belong to POS Profile {1}.","المخزن {0} لا يتبع ملف نقطة البيع {1}."
 "{0} is not a POS invoice.","{0} ليست فاتورة نقطة بيع."
+POS Customization,تخصيص نقطة البيع
+Paid Extras,الإضافات المدفوعة
+Free Notes,الملاحظات المجانية
+Kitchen Note,ملاحظة المطبخ
+POS Cashiers,موظفو نقاط البيع
+Restrict POS Cashier Desk Access,تقييد وصول موظفي نقاط البيع إلى المكتب
+Cashiers always land in the POS portal after login. Clear this to let them open Desk manually.,ينتقل موظفو نقاط البيع دائماً إلى بوابة نقاط البيع بعد تسجيل الدخول. ألغِ التحديد للسماح لهم بفتح المكتب يدوياً.

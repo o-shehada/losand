@@ -28,7 +28,7 @@ function serverMessage(data) {
   }
 }
 
-export async function call(method, payload = {}) {
+async function request(method, payload = {}) {
   const response = await fetch(`/api/method/${method}`, {
     method: "POST",
     headers,
@@ -40,7 +40,11 @@ export async function call(method, payload = {}) {
   if (!response.ok || data.exc) {
     throw new Error(serverMessage(data))
   }
-  return data.message
+  return data
+}
+
+export async function call(method, payload = {}) {
+  return (await request(method, payload)).message
 }
 
 export async function getCurrentSession() {
@@ -53,14 +57,6 @@ export async function getPosConfig(posProfile) {
 
 export async function getPosProducts(params = {}) {
   return call("losand.api.pos.get_products", params)
-}
-
-export async function getPosNotes() {
-  return call("losand.api.pos.get_notes")
-}
-
-export async function getPosExtras() {
-  return call("losand.api.pos.get_extras")
 }
 
 export async function previewOrder(payload) {
@@ -156,7 +152,7 @@ export async function cancelInvoice(invoice) {
 }
 
 export async function login(username, password) {
-  return call("login", { usr: username, pwd: password })
+  return request("login", { usr: username, pwd: password })
 }
 
 export async function logout() {

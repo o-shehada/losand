@@ -1,29 +1,25 @@
 <script setup>
-import { ref, computed } from "vue"
+import { ref } from "vue"
 import { pos } from "@/stores/pos"
-
-const NOTES = computed(() => pos.notes)
+import { amount } from "./data"
 
 const money = (value) =>
-  `${Number(value || 0).toFixed(2)} ${pos.config?.currency_symbol || pos.config?.currency || "د.ل"}`
+  `${amount(value)} ${pos.config?.currency_symbol || pos.config?.currency || "د.ل"}`
 
 // One sheet, parameterized by title + the piece being edited. Used both for
 // "customize the whole line" (all pieces at once) and "customize piece N" —
 // the parent decides what to do with the emitted result.
 const props = defineProps({
   title: { type: String, required: true },
-  category: { type: String, default: "" }, // the item's group: add-ons restricted to other groups are hidden
+  availableExtras: { type: Array, default: () => [] },
+  availableNotes: { type: Array, default: () => [] },
   extras: { type: Array, default: () => [] }, // seed: selected extra objects
   notes: { type: Array, default: () => [] }, // seed: selected note strings
 })
 const emit = defineEmits(["done", "close"])
-// Add-on with no groups = offered on any item; unknown item group = no restriction to apply.
-const EXTRAS = computed(() => pos.extras.filter((e) => !e.groups?.length || !props.category || e.groups.includes(props.category)))
-
 // Local draft — nothing leaves until "تم".
 const selExtras = ref(props.extras.map((e) => e.id))
 const selNotes = ref([...props.notes])
-const customNote = ref("")
 
 const hasExtra = (id) => selExtras.value.includes(id)
 function toggleExtra(id) {
@@ -33,16 +29,10 @@ const hasNote = (n) => selNotes.value.includes(n)
 function toggleNote(n) {
   selNotes.value = hasNote(n) ? selNotes.value.filter((x) => x !== n) : [...selNotes.value, n]
 }
-function addCustomNote() {
-  const n = customNote.value.trim()
-  if (n && !hasNote(n)) selNotes.value.push(n)
-  customNote.value = ""
-}
-
 function done() {
   emit("done", {
-    extras: EXTRAS.value.filter((e) => selExtras.value.includes(e.id)),
-    notes: [...selNotes.value],
+    extras: props.availableExtras.filter((e) => selExtras.value.includes(e.id)),
+    notes: props.availableNotes.filter(hasNote),
   })
 }
 </script>
@@ -67,11 +57,13 @@ function done() {
         </button>
       </div>
 
-      <!-- paid add-ons -->
+      <p v-if="!availableExtras.length && !availableNotes.length" class="mb-5 text-sm text-pos-muted">لا توجد خيارات لهذا الصنف</p>
+
+      <template v-if="availableExtras.length">
       <p class="text-sm font-extrabold text-gray-700 mb-2 pr-2 border-r-4 border-pos-amber">إضافات مدفوعة</p>
       <div class="flex flex-wrap gap-2 mb-5">
         <button
-          v-for="e in EXTRAS"
+          v-for="e in availableExtras"
           :key="e.id"
           @click="toggleExtra(e.id)"
           class="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold border transition-colors min-h-[40px]"
@@ -83,11 +75,12 @@ function done() {
         </button>
       </div>
 
-      <!-- free notes -->
+      </template>
+      <template v-if="availableNotes.length">
       <p class="text-sm font-extrabold text-gray-700 mb-2 pr-2 border-r-4 border-pos-brand">ملاحظات مجانية</p>
       <div class="flex flex-wrap gap-2 mb-3">
         <button
-          v-for="n in NOTES"
+          v-for="n in availableNotes"
           :key="n"
           @click="toggleNote(n)"
           class="px-3 py-2 rounded-full text-xs font-bold border transition-colors min-h-[40px]"
@@ -97,22 +90,7 @@ function done() {
         </button>
       </div>
 
-      <!-- custom note -->
-      <div class="flex items-center gap-2 mb-6">
-        <button
-          @click="addCustomNote"
-          class="w-9 h-9 flex-shrink-0 bg-pos-brand text-white rounded-full flex items-center justify-center hover:bg-pos-brand-dark transition-colors"
-        >
-          <i class="fa-solid fa-plus text-sm"></i>
-        </button>
-        <input
-          v-model="customNote"
-          @keyup.enter="addCustomNote"
-          type="text"
-          placeholder="ملاحظة..."
-          class="flex-1 bg-pos-canvas border border-pos-border rounded-xl px-4 py-2 text-sm text-gray-700 focus:outline-none focus:border-pos-brand min-h-[40px]"
-        />
-      </div>
+      </template>
 
       <!-- done -->
       <button

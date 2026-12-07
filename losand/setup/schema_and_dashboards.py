@@ -20,6 +20,7 @@ CUSTOM_FIELDS = {
 			"label": "Product Category",
 			"options": "Product Category",
 			"insert_after": "is_final_product",
+			"depends_on": "eval:doc.is_final_product",
 		},
 		{"fieldname": "is_raw_material", "fieldtype": "Check", "label": "Is Raw Material", "insert_after": "product_category"},
 		{
@@ -28,6 +29,8 @@ CUSTOM_FIELDS = {
 			"label": "Raw Materials",
 			"options": "Los Andalus Item Raw Material",
 			"insert_after": "product_category",
+			"depends_on": "eval:doc.is_final_product",
+			"link_filters": '[["Item","is_raw_material","=",1]]',
 		},
 	],
 	"Sales Invoice Item": [

@@ -239,6 +239,9 @@ def get_products(pos_profile=None, item_group=None, search=None):
 			"available_qty": available_qty,
 		})
 
+	options = _item_customizations([product["id"] for product in products], p)
+	for product in products:
+		product.update(options[product["id"]])
 	groups = sorted({product["category"] for product in products})
 	categories = [{"key": g, "label": g} for g in groups]
 	return {"categories": categories, "products": products}
@@ -263,6 +266,55 @@ def _open_shift():
 
 
 ADDON_GROUP = "POS Add-ons"  # business-data Item Group — whatever Items live here are the paid add-ons
+
+
+def _item_customizations(codes, profile):
+	options = {code: {"extras": [], "notes": []} for code in codes}
+	if not options:
+		return options
+
+	extra_rows = frappe.get_all(
+		"Los Andalus POS Extra",
+		filters={"parenttype": "Item", "parentfield": "losand_pos_extras", "parent": ["in", codes]},
+		fields=["parent", "item", "price"], order_by="idx asc",
+	)
+	extra_codes = list({row.item for row in extra_rows})
+	if extra_codes:
+		extras = {
+			item.name: item
+			for item in frappe.get_all(
+				"Item", filters={"name": ["in", extra_codes], "item_group": ADDON_GROUP,
+								 "disabled": 0, "is_sales_item": 1},
+				fields=["name", "item_name", "is_stock_item"],
+			)
+		}
+		stock = _stock_map(extra_codes, profile.warehouse) if profile.update_stock and profile.warehouse else {}
+		for row in extra_rows:
+			item = extras.get(row.item)
+			if not item:
+				continue
+			if (profile.update_stock and profile.hide_unavailable_items and item.is_stock_item
+				and flt(stock.get(row.item, {}).get("qty")) <= 0):
+				continue
+			options[row.parent]["extras"].append({
+				"id": row.item, "item_code": row.item, "name": item.item_name, "price": flt(row.price),
+			})
+
+	note_rows = frappe.get_all(
+		"Los Andalus POS Note Option",
+		filters={"parenttype": "Item", "parentfield": "losand_pos_notes", "parent": ["in", codes]},
+		fields=["parent", "kitchen_note"], order_by="idx asc",
+	)
+	if note_rows:
+		notes = dict(frappe.get_all(
+			"Los Andalus Kitchen Note",
+			filters={"enabled": 1, "name": ["in", list({row.kitchen_note for row in note_rows})]},
+			fields=["name", "note"], as_list=True,
+		))
+		for row in note_rows:
+			if row.kitchen_note in notes:
+				options[row.parent]["notes"].append(notes[row.kitchen_note])
+	return options
 
 
 @frappe.whitelist()
@@ -479,6 +531,87 @@ def _order_result(si, idempotent=False, gift_applied=0.0):
 	}
 
 
+def _append_cart_items(invoice, cart, profile, *, submitting=False):
+	codes = list({line.get("item_code") or line.get("id") for line in cart if line.get("extras") or line.get("notes")})
+	options = _item_customizations(codes, profile)
+	configured_rates = {}
+
+	def append(code, qty, rate=None, note=None, *, extra=False):
+		if submitting and profile.update_stock:
+			allocations = _stock_rows(code, profile.warehouse, qty)
+		else:
+			if profile.update_stock and profile.validate_stock_on_save:
+				_stock_rows(code, profile.warehouse, qty)
+			allocations = [(None, qty)]
+		for batch_no, quantity in allocations:
+			row = {"item_code": code, "qty": quantity}
+			if rate is not None:
+				row.update(rate=rate, price_list_rate=rate)
+			if batch_no:
+				row.update(use_serial_batch_fields=1, batch_no=batch_no, warehouse=profile.warehouse)
+			if note:
+				row["losand_kitchen_note"] = note
+			item = invoice.append("items", row)
+			if extra:
+				configured_rates[id(item)] = rate
+
+	for line in cart:
+		code = line.get("item_code") or line.get("id")
+		qty = flt(line.get("qty", 1))
+		rate = line.get("rate")
+		if not code or qty <= 0 or not frappe.db.exists("Item", code):
+			frappe.throw(_("Invalid cart line."))
+		if rate is not None and not profile.allow_rate_change:
+			frappe.throw(_("Rate changes are not allowed by POS Profile {0}.").format(profile.name))
+		choices = options.get(code, {"notes": [], "extras": []})
+		notes = line.get("notes") or []
+		if any(note not in choices["notes"] for note in notes):
+			frappe.throw(_("A kitchen note is no longer available for item {0}. Reload the POS and select it again.").format(code))
+		append(code, qty, flt(rate) if rate is not None else None, "، ".join(dict.fromkeys(notes)) or line.get("note"))
+
+		prices = {extra["item_code"]: extra["price"] for extra in choices["extras"]}
+		seen = set()
+		for extra in line.get("extras") or []:
+			extra_code = extra.get("item_code")
+			extra_qty = flt(extra.get("qty"))
+			if extra_code not in prices or extra_code in seen or not (0 < extra_qty <= qty):
+				frappe.throw(_("Invalid paid extra {0} for item {1}. Reload the POS and select it again.").format(extra_code, code))
+			seen.add(extra_code)
+			append(extra_code, extra_qty, prices[extra_code], extra=True)
+
+	if configured_rates:
+		_preserve_extra_rates(invoice, configured_rates)
+
+
+def _preserve_extra_rates(invoice, rates):
+	"""Keep configured extra prices through ERPNext item defaults and invoice validation."""
+	set_details = invoice.set_missing_item_details
+	apply_rule = invoice.apply_pricing_rule_on_items
+	set_rule_details = invoice.set_pricing_rule_details
+
+	def apply_pricing_rule(item, args):
+		if id(item) not in rates:
+			apply_rule(item, args)
+
+	def record_pricing_rule(item, args):
+		if id(item) not in rates:
+			set_rule_details(item, args)
+
+	def set_item_details(for_validate=False):
+		set_details(for_validate)
+		for item in invoice.items:
+			if id(item) in rates:
+				item.rate = item.price_list_rate = rates[id(item)]
+				item.discount_amount = item.discount_percentage = 0
+				item.margin_type = None
+				item.margin_rate_or_amount = 0
+				item.pricing_rules = None
+
+	invoice.apply_pricing_rule_on_items = apply_pricing_rule
+	invoice.set_pricing_rule_details = record_pricing_rule
+	invoice.set_missing_item_details = set_item_details
+
+
 @frappe.whitelist()
 def preview_order(cart, discount=0, pos_profile=None):
 	"""Calculate the cart with the active profile without writing a document.
@@ -502,20 +635,8 @@ def preview_order(cart, discount=0, pos_profile=None):
 	if p.warehouse:
 		si.set_warehouse = p.warehouse
 
-	for line in cart:
-		code = line.get("item_code") or line.get("id")
-		qty = flt(line.get("qty") or 1)
-		client_rate = line.get("rate")
-		if not code or qty <= 0 or not frappe.db.exists("Item", code):
-			frappe.throw(_("Invalid cart line."))
-		if client_rate is not None and not p.allow_rate_change:
-			frappe.throw(_("Rate changes are not allowed by POS Profile {0}.").format(p.name))
-		if p.update_stock and p.validate_stock_on_save:
-			_stock_rows(code, p.warehouse, qty)
-		row = {"item_code": code, "qty": qty}
-		if client_rate is not None:
-			row.update({"rate": flt(client_rate), "price_list_rate": flt(client_rate)})
-		si.append("items", row)
+	si.ignore_pricing_rule = p.ignore_pricing_rule
+	_append_cart_items(si, cart, p)
 
 	disc = flt(discount)
 	if disc > 0:
@@ -604,33 +725,7 @@ def submit_order(
 		if si.meta.has_field(fieldname):
 			si.set(fieldname, p.get(fieldname))
 
-	# Base items + flattened add-on lines both arrive here as {item_code, qty}. Never
-	# skip a non-empty code: a bad code must FAIL the order, not silently drop a paid
-	# line (that would undercharge vs what the customer was shown).
-	for line in cart:
-		code = line.get("item_code") or line.get("id")
-		qty = flt(line.get("qty") or 1)
-		client_rate = line.get("rate")
-		if not code or qty <= 0:
-			frappe.throw(_("Invalid cart line."))
-		if not frappe.db.exists("Item", code):
-			frappe.throw(_("Unknown item: {0}").format(code))
-		if client_rate is not None and not p.allow_rate_change:
-			frappe.throw(_("Rate changes are not allowed by POS Profile {0}.").format(p.name))
-		# Batch-tracked FG (from the factory) must carry a batch. Reuse the manufacture
-		# FEFO allocator: one SI row per batch. Non-stock add-ons return a single
-		# (None, qty) row. A client rate is only present when the profile permits it.
-		stock_rows = _stock_rows(code, p.warehouse, qty) if p.update_stock else [(None, qty)]
-		note = line.get("note")
-		for batch_no, q in stock_rows:
-			row = {"item_code": code, "qty": q}
-			if client_rate is not None:
-				row.update({"rate": flt(client_rate), "price_list_rate": flt(client_rate)})
-			if batch_no:
-				row.update({"use_serial_batch_fields": 1, "batch_no": batch_no, "warehouse": p.warehouse})
-			if note:
-				row["losand_kitchen_note"] = note
-			si.append("items", row)
+	_append_cart_items(si, cart, p, submitting=True)
 	if not si.get("items"):
 		frappe.throw(_("Cart is empty."))
 

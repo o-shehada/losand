@@ -281,3 +281,8 @@ before_request = ["losand.utils.portal_lang"]
 # ------------
 # List of apps whose translatable strings should be excluded from this app's translations.
 # ignore_translatable_strings_from = []
+
+
+doc_events = {
+	"Item": {"validate": "losand.setup.pos_notes_addons.validate_item_extras"},
+}

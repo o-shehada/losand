@@ -1,6 +1,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted, watch } from "vue"
-import { BRANCH, ar } from "./data"
+import { BRANCH, ar, amount } from "./data"
+import { printDocument } from "./printing"
 import { getPosProducts, previewOrder, submitOrder, checkGiftCard, parkOrder, listParked, resumeParked, discardParked } from "@/lib/api"
 import { pos } from "@/stores/pos"
 import { consumePendingEdit } from "@/stores/pendingEdit"
@@ -88,7 +89,7 @@ const visibleProducts = computed(() => {
 const hasAvailableQty = (product) => product.available_qty !== null && product.available_qty !== undefined
 const controlsStock = (product) => !!pos.config?.update_stock && product.is_stock_item === true
 const formatMoney = (value) =>
-  `${Number(value || 0).toFixed(2)} ${pos.config?.currency_symbol || pos.config?.currency || "د.ل"}`
+  `${amount(value)} ${pos.config?.currency_symbol || pos.config?.currency || "د.ل"}`
 const productInCartQty = (product) => cart.value.find((line) => line.id === product.id)?.pieces.length || 0
 const canAddProduct = (product) =>
   !controlsStock(product) || !hasAvailableQty(product) || productInCartQty(product) + 1 <= Number(product.available_qty)
@@ -202,13 +203,13 @@ function cartItems() {
     // Kitchen-ticket instructions only — line-level (per-piece precision is
     // dropped, same simplification as the paid add-ons below).
     const notes = [...new Set(line.pieces.flatMap((p) => p.notes))]
-    if (notes.length) item.note = notes.join("، ")
-    items.push(item)
+    if (notes.length) item.notes = notes
     const extraQty = {}
     for (const piece of line.pieces) {
       for (const extra of piece.extras) extraQty[extra.item_code] = (extraQty[extra.item_code] || 0) + 1
     }
-    for (const [item_code, qty] of Object.entries(extraQty)) items.push({ item_code, qty })
+    item.extras = Object.entries(extraQty).map(([item_code, qty]) => ({ item_code, qty }))
+    items.push(item)
   }
   return items
 }
@@ -369,8 +370,8 @@ async function checkout() {
       amended_from: amendedFrom.value,
       request_id: crypto.randomUUID(),
     })
-    printReceipt(receiptUrl(res.name))
-    printReceipt(kitchenTicketUrl(res.name))
+    printDocument(receiptJob(res.name))
+    printDocument(kitchenTicketJob(res.name))
     payOpen.value = false
     clearCart()
   } catch (e) {
@@ -383,37 +384,21 @@ async function checkout() {
   }
 }
 
-function receiptUrl(name) {
-  const params = new URLSearchParams({
+// Print jobs are queued and printed one at a time — directly through QZ Tray
+// when this machine has it set up, else via the browser (see ./printing.js).
+function receiptJob(name) {
+  return {
     doctype: "Sales Invoice",
     name,
     format: pos.config?.print_format,
-    trigger_print: "1",
-  })
-  if (pos.config?.letter_head) params.set("letterhead", pos.config.letter_head)
-  return `/printview?${params.toString()}`
+    letterhead: pos.config?.letter_head,
+    role: "receipt",
+  }
 }
 
 // No-price prep ticket for the kitchen — see losand/setup/kitchen_ticket.html.
-function kitchenTicketUrl(name) {
-  const params = new URLSearchParams({
-    doctype: "Sales Invoice",
-    name,
-    format: "Los Andalus Kitchen Ticket",
-    trigger_print: "1",
-  })
-  return `/printview?${params.toString()}`
-}
-
-// Print via a hidden iframe instead of a new tab/window — the print format's
-// own trigger_print script calls window.print() on load, opening the browser's
-// print dialog for that iframe's content.
-function printReceipt(url) {
-  const iframe = document.createElement("iframe")
-  iframe.style.display = "none"
-  iframe.src = url
-  document.body.appendChild(iframe)
-  iframe.addEventListener("load", () => setTimeout(() => iframe.remove(), 2000))
+function kitchenTicketJob(name) {
+  return { doctype: "Sales Invoice", name, format: "Los Andalus Kitchen Ticket", role: "kitchen" }
 }
 
 // Paused / parked orders. Snapshot the whole order, clear the register for a
@@ -473,14 +458,14 @@ const expanded = reactive({})
 const toggleExpand = (id) => (expanded[id] = !expanded[id])
 
 // Customization sheet — one sheet, parent decides how to apply the result.
-const sheet = reactive({ open: false, title: "", category: "", extras: [], notes: [], apply: null })
+const sheet = reactive({ open: false, title: "", options: null, extras: [], notes: [], apply: null })
 function openLineCustomize(line) {
   // ponytail: whole-line edit seeds from piece #1 and OVERWRITES every piece on
   // done (bulk apply). Same path serves "دمج التخصيص" collapsing per-piece edits
   // back to one uniform set. Split whole-line vs per-piece intent when the
   // kitchen actually needs the distinction.
   const seed = line.pieces[0]
-  sheet.category = line.category
+  sheet.options = products.value.find((product) => product.id === line.id)
   sheet.title = "تخصيص الصنف"
   sheet.extras = seed.extras
   sheet.notes = seed.notes
@@ -493,7 +478,7 @@ function openLineCustomize(line) {
 }
 function openPieceCustomize(line, i) {
   const p = line.pieces[i]
-  sheet.category = line.category
+  sheet.options = products.value.find((product) => product.id === line.id)
   sheet.title = `تخصيص — قطعة ${ar(i + 1)}`
   sheet.extras = p.extras
   sheet.notes = p.notes
@@ -856,7 +841,8 @@ function sheetDone(res) {
   <PosCustomizeSheet
     v-if="sheet.open"
     :title="sheet.title"
-    :category="sheet.category"
+    :available-extras="sheet.options?.extras"
+    :available-notes="sheet.options?.notes"
     :extras="sheet.extras"
     :notes="sheet.notes"
     @done="sheetDone"

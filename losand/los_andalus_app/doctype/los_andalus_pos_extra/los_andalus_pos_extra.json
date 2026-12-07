@@ -1,0 +1,32 @@
+{
+ "doctype": "DocType",
+ "name": "Los Andalus POS Extra",
+ "module": "Los Andalus App",
+ "engine": "InnoDB",
+ "istable": 1,
+ "editable_grid": 1,
+ "field_order": [
+  "item",
+  "price"
+ ],
+ "fields": [
+  {
+   "fieldname": "item",
+   "fieldtype": "Link",
+   "label": "Item",
+   "options": "Item",
+   "in_list_view": 1,
+   "reqd": 1,
+   "link_filters": "[[\"Item\",\"item_group\",\"=\",\"POS Add-ons\"],[\"Item\",\"disabled\",\"=\",0],[\"Item\",\"is_sales_item\",\"=\",1]]"
+  },
+  {
+   "fieldname": "price",
+   "fieldtype": "Currency",
+   "label": "Price",
+   "in_list_view": 1,
+   "reqd": 1,
+   "non_negative": 1
+  }
+ ],
+ "permissions": []
+}
