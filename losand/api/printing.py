@@ -21,8 +21,10 @@ import tempfile
 
 import frappe
 from frappe import _
+from frappe.utils import flt, nowdate, nowtime
 
-from losand.api.pos import _require_login, _resolve_pos_profile
+from losand.api.pos import _draft_invoice, _own_parked, _require_login, _resolve_pos_profile
+from losand.setup.publish_print_formats import FORMAT_NAME as KITCHEN_FORMAT_NAME, RECEIPT_FORMAT_NAME
 from losand.setup.qz_certificate import CERT_FILE, KEY_FILE, qz_path
 
 # The templates draw the receipt 72mm wide (an 80mm roll's printable width).
@@ -88,13 +90,119 @@ def get_print_image(doctype: str, name: str, print_format: str, dots: int = 576,
 	body = get_rendered_template(  # checks the user's print permission on the document
 		doc, print_format=pf, no_letterhead=0 if letterhead else 1, letterhead=letterhead
 	)
-	html = (
+	return _image(_page(body), dots)
+
+
+def _page(body):
+	return (
 		'<!doctype html><html dir="rtl"><head><meta charset="utf-8">'
 		"<style>html,body{margin:0;padding:0;background:#fff}</style></head>"
 		f'<body><div class="print-format">{body}</div></body></html>'
 	)
+
+
+def _image(html, dots):
 	html = html.replace(ASSETS_URL, "file://" + PUBLIC_DIR + "/")
 	return base64.b64encode(_html_to_png(html, dots)).decode("ascii")
+
+
+# ── Held orders ──────────────────────────────────────────────────────────
+# A held order is only a saved cart, so these render the normal receipt and
+# kitchen templates from an unsaved Sales Invoice. `dots` set = a PNG for direct
+# printing, else HTML for the browser.
+
+
+def _render(format_name, doc, dots, **context):
+	template = frappe.db.get_value("Print Format", format_name, "html")
+	html = _page(frappe.render_template(template, {"doc": doc, **context}))
+	if not dots:
+		return {"html": html}
+	# html too: a kitchen ticket is marked sent once, so the browser fallback
+	# after a failed direct print cannot ask for it again.
+	if int(dots) not in ALLOWED_DOTS:
+		frappe.throw(_("Unsupported printer width: {0} dots.").format(dots))
+	return {"html": html, "image": _image(html, int(dots))}
+
+
+def _stamp(doc, number, table):
+	doc.name = number
+	doc.po_no = table
+	doc.owner = frappe.session.user
+	doc.posting_date, doc.posting_time = nowdate(), nowtime()
+
+
+def _kitchen_lines(cart):
+	"""What the kitchen has to prepare: {(item, note): qty}, extras included."""
+	lines = {}
+	for line in cart:
+		note = "، ".join(dict.fromkeys(line.get("notes") or []))
+		for code, qty, text in [(line["item_code"], line.get("qty"), note)] + [
+			(e["item_code"], e.get("qty"), "") for e in line.get("extras") or []
+		]:
+			lines[(code, text)] = lines.get((code, text), 0) + flt(qty)
+	return lines
+
+
+def _kitchen_changes(cart, sent):
+	"""Lines added (qty > 0) or removed (qty < 0) since `sent` was printed."""
+	now = _kitchen_lines(cart)
+	before = {(code, note): flt(qty) for code, note, qty in sent or []}
+	changes = []
+	for key in dict.fromkeys([*before, *now]):
+		qty = now.get(key, 0) - before.get(key, 0)
+		if qty:
+			changes.append((key[0], key[1], qty))
+	return changes
+
+
+def _kitchen_ticket(changes, number, table, dots):
+	if not changes:
+		return None
+	doc = frappe.new_doc("Sales Invoice")
+	for code, note, qty in changes:
+		name = frappe.db.get_value("Item", code, "item_name") or code
+		doc.append("items", {
+			"item_code": code,
+			"item_name": name if qty > 0 else f"ملغي: {name}",
+			"qty": abs(qty),
+			"losand_kitchen_note": note,
+		})
+	_stamp(doc, number, table)
+	return _render(KITCHEN_FORMAT_NAME, doc, dots)
+
+
+@frappe.whitelist(methods=["POST"])
+def print_kitchen_changes(cart, sent, number: str, table: str | None = None, dots: int | None = None):
+	"""Kitchen ticket with only what changed since `sent`; None if nothing did."""
+	_require_pos_user()
+	cart, sent = frappe.parse_json(cart) or [], frappe.parse_json(sent) or []
+	return _kitchen_ticket(_kitchen_changes(cart, sent), number, table, dots)
+
+
+@frappe.whitelist(methods=["POST"])
+def print_held(name: str, kind: str, cart, discount: float = 0, dots: int | None = None):
+	"""Print a held order. kind="bill": the unpaid customer invoice. kind="kitchen":
+	what the kitchen has not received yet, remembered on the order so it is not
+	printed again."""
+	_require_pos_user()
+	_own_parked(name)
+	order = frappe.get_doc("Los Andalus Parked Order", name)
+	cart = frappe.parse_json(cart)
+
+	if kind == "bill":
+		profile = _resolve_pos_profile(order.pos_profile)
+		doc = _draft_invoice(cart, discount, profile)
+		_stamp(doc, name, order.table_label)
+		return _render(RECEIPT_FORMAT_NAME, doc, dots, unpaid=True)
+
+	payload = frappe.parse_json(order.payload) or {}
+	ticket = _kitchen_ticket(_kitchen_changes(cart, payload.get("sent")), name, order.table_label, dots)
+	if ticket:
+		payload["sent"] = [[code, note, qty] for (code, note), qty in _kitchen_lines(cart).items()]
+		ticket["sent"] = payload["sent"]
+		order.db_set("payload", frappe.as_json(payload))
+		frappe.db.commit()
+	return ticket
 
 
 def _html_to_png(html: str, dots: int) -> bytes:

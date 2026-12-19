@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 
 from losand.utils import cancel_as_system, submit_as_system
-from frappe.utils import cint, flt
+from frappe.utils import cint, flt, getdate
 
 from losand.api.manufacture import _last_receipt_rate, _stock_map, _stock_rows, cfg
 from losand.setup.publish_print_formats import RECEIPT_FORMAT_NAME
@@ -178,8 +178,8 @@ def get_pos_config(pos_profile=None):
 @frappe.whitelist()
 def get_products(pos_profile=None, item_group=None, search=None):
 	"""Sellable items for the register, with price (POS Profile price list) and
-	stock (POS Profile warehouse). Categories = the profile's item groups, or the
-	groups present when the profile does not restrict them."""
+	stock (POS Profile warehouse). Categories = the Final Product Classifications
+	present; unclassified items have no tab and show only under "all"."""
 	_require_login()
 	p = _resolve_pos_profile(pos_profile)
 	price_list = p.selling_price_list
@@ -204,7 +204,8 @@ def get_products(pos_profile=None, item_group=None, search=None):
 	items = frappe.get_all(
 		"Item",
 		filters=filters,
-		fields=["item_code", "item_name", "item_group", "image", "stock_uom", "is_stock_item"],
+		fields=["item_code", "item_name", "item_group", "image", "stock_uom", "is_stock_item",
+			"custom_final_product_classification"],
 		order_by="item_name asc",
 	)
 	codes = [i.item_code for i in items]
@@ -231,7 +232,7 @@ def get_products(pos_profile=None, item_group=None, search=None):
 		products.append({
 			"id": i.item_code,
 			"name": i.item_name,
-			"category": i.item_group,
+			"category": i.custom_final_product_classification,
 			"price": float(price_map.get(i.item_code) or 0),
 			"img": None if p.hide_images else i.image,
 			"uom": i.stock_uom,
@@ -242,7 +243,7 @@ def get_products(pos_profile=None, item_group=None, search=None):
 	options = _item_customizations([product["id"] for product in products], p)
 	for product in products:
 		product.update(options[product["id"]])
-	groups = sorted({product["category"] for product in products})
+	groups = sorted({product["category"] for product in products if product["category"]})
 	categories = [{"key": g, "label": g} for g in groups]
 	return {"categories": categories, "products": products}
 
@@ -263,6 +264,17 @@ def _open_shift():
 		if not frappe.db.exists("Los Andalus POS Closing", {"opening_entry": r.name}):
 			return r
 	return None
+
+
+def _serialize(doctype, name):
+	"""Make concurrent requests on the same record run one after another: a double tap or a
+	retried request waits here until the first one has finished, then sees its result.
+
+	Call it before the request writes anything. The commit ends the current read snapshot,
+	which would otherwise hide what the first request saved. The lock is released when
+	Frappe commits or rolls back this request."""
+	frappe.db.commit()
+	frappe.db.get_value(doctype, name, "name", for_update=True)
 
 
 ADDON_GROUP = "POS Add-ons"  # business-data Item Group — whatever Items live here are the paid add-ons
@@ -434,12 +446,13 @@ def check_opening_shift():
 	return shift
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_opening_shift(pos_profile, company, balances):
 	"""Open the till — POS Opening Entry with opening cash per mode of payment."""
 	_require_login()
 	if isinstance(balances, str):
 		balances = json.loads(balances)
+	_serialize("User", frappe.session.user)  # a double tap must not open two tills
 	existing = _open_shift()
 	if existing:
 		_resolve_pos_profile(existing.get("pos_profile"))
@@ -612,18 +625,8 @@ def _preserve_extra_rates(invoice, rates):
 	invoice.set_missing_item_details = set_item_details
 
 
-@frappe.whitelist()
-def preview_order(cart, discount=0, pos_profile=None):
-	"""Calculate the cart with the active profile without writing a document.
-
-	This keeps taxes, pricing rules, discount basis, and rounded totals shown in
-	the custom UI aligned with the Sales Invoice that checkout will submit.
-	"""
-	_require_login()
-	if isinstance(cart, str):
-		cart = json.loads(cart)
-
-	p = _resolve_pos_profile(pos_profile)
+def _draft_invoice(cart, discount, p):
+	"""The cart priced exactly as checkout would, as an unsaved Sales Invoice."""
 	si = frappe.new_doc("Sales Invoice")
 	si.is_pos = 1
 	si.update_stock = cint(p.update_stock)
@@ -648,6 +651,21 @@ def preview_order(cart, discount=0, pos_profile=None):
 	si.flags.ignore_permissions = True
 	si.set_missing_values()
 	si.calculate_taxes_and_totals()
+	return si
+
+
+@frappe.whitelist()
+def preview_order(cart, discount=0, pos_profile=None):
+	"""Calculate the cart with the active profile without writing a document.
+
+	This keeps taxes, pricing rules, discount basis, and rounded totals shown in
+	the custom UI aligned with the Sales Invoice that checkout will submit.
+	"""
+	_require_login()
+	if isinstance(cart, str):
+		cart = json.loads(cart)
+
+	si = _draft_invoice(cart, discount, _resolve_pos_profile(pos_profile))
 	return {
 		"net_total": float(si.net_total or 0),
 		"taxes": float(si.total_taxes_and_charges or 0),
@@ -656,7 +674,7 @@ def preview_order(cart, discount=0, pos_profile=None):
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def submit_order(
 	cart, payments, discount=0, pos_profile=None, request_id=None, table=None, gift_card=None, amended_from=None
 ):
@@ -677,6 +695,9 @@ def submit_order(
 		frappe.throw(_("Open a POS shift before selling."))
 
 	p = _resolve_pos_profile(pos_profile or shift.get("pos_profile"))
+	_serialize("POS Opening Entry", shift["name"])
+	if not _open_shift():
+		frappe.throw(_("Open a POS shift before selling."))
 
 	# Idempotency: check-first (blocks double-click / retry) — the primary guard.
 	if request_id:
@@ -748,7 +769,8 @@ def submit_order(
 	gift_applied = 0.0
 	if gift_card:
 		gc = frappe.db.get_value(
-			"Los Andalus Gift Card", {"card_no": gift_card, "is_active": 1}, ["name", "balance"], as_dict=True
+			"Los Andalus Gift Card", {"card_no": gift_card, "is_active": 1}, ["name", "balance"],
+			as_dict=True, for_update=True,  # another till must not spend the same balance
 		)
 		if not gc:
 			frappe.throw(_("Invalid or inactive gift card."))
@@ -786,7 +808,6 @@ def submit_order(
 	# back with the transaction (no commit yet), so the balance is never lost.
 	if gc and gift_applied > 0:
 		frappe.db.set_value("Los Andalus Gift Card", gc.name, "balance", flt(gc.balance) - gift_applied)
-	frappe.db.commit()
 	return _order_result(si, gift_applied=gift_applied)
 
 
@@ -876,7 +897,7 @@ def get_waste_items(pos_profile=None):
 	return {"warehouse": p.warehouse, "items": _item_rows(allowed, p.warehouse) if allowed else []}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def save_stocktake(counts, warehouse=None, pos_profile=None):
 	"""End-of-day count of the branch warehouse → adjust each counted item to its
 	counted qty by posting the
@@ -891,6 +912,7 @@ def save_stocktake(counts, warehouse=None, pos_profile=None):
 		counts = json.loads(counts)
 	p = _resolve_pos_profile(pos_profile)
 	wh = _inv_warehouse(p, warehouse)
+	_serialize("Warehouse", wh)  # a repeated count must see the first one's adjustment
 	company = frappe.db.get_value("Warehouse", wh, "company") or p.company or cfg().company
 	adj = cfg().clearing or frappe.db.get_value(
 		"Account", {"company": company, "account_type": "Stock Adjustment", "is_group": 0}, "name"
@@ -971,11 +993,10 @@ def save_stocktake(counts, warehouse=None, pos_profile=None):
 			"details": json.dumps(detail, ensure_ascii=False),
 		}
 	).insert(ignore_permissions=True)
-	frappe.db.commit()
 	return {"entries": entries, "counted": counted_n}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def save_waste(items, pos_profile=None):
 	"""Write off READY items spoiled at the branch — a burnt burger, a spilled sauce.
 
@@ -1034,7 +1055,6 @@ def save_waste(items, pos_profile=None):
 	se.flags.ignore_permissions = True
 	se.insert(ignore_permissions=True)
 	submit_as_system(se)
-	frappe.db.commit()
 	return {"entry": se.name, "items": len(lines)}
 
 
@@ -1154,7 +1174,7 @@ def get_transfer(name, pos_profile=None):
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def confirm_transfer(name, lines=None, pos_profile=None):
 	"""Confirm receipt: rewrite the draft to the qty that actually arrived, then submit.
 
@@ -1166,6 +1186,7 @@ def confirm_transfer(name, lines=None, pos_profile=None):
 		lines = json.loads(lines)
 	p = _resolve_pos_profile(pos_profile)
 	wh = _branch_warehouse(p)
+	_serialize("Stock Entry", name)
 	se = _transfer_for_branch(name, wh)
 
 	edits = {row.get("row"): flt(row.get("qty")) for row in (lines or []) if row.get("row")}
@@ -1191,14 +1212,13 @@ def confirm_transfer(name, lines=None, pos_profile=None):
 	se.flags.ignore_permissions = True
 	se.save(ignore_permissions=True)
 	submit_as_system(se)
-	frappe.db.commit()
 	return {"name": se.name, "lines": len(se.items), "total_qty": sum(flt(r.qty) for r in se.items)}
 
 
 # ---------------------------------------------------------------------------
 # Phase 4 — parked orders (persisted holds) + shift close (reconciliation)
 # ---------------------------------------------------------------------------
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def park_order(payload, table=None, total=0, pos_profile=None):
 	"""Persist the current order (full cart JSON) so it survives navigation/reload.
 	The payload only restores the register UI — money is always re-priced server-side
@@ -1220,7 +1240,6 @@ def park_order(payload, table=None, total=0, pos_profile=None):
 	)
 	doc.flags.ignore_permissions = True
 	doc.insert(ignore_permissions=True)
-	frappe.db.commit()
 	return {"name": doc.name}
 
 
@@ -1232,36 +1251,41 @@ def list_parked():
 	return frappe.get_all(
 		"Los Andalus Parked Order",
 		filters={"user": frappe.session.user},
-		fields=["name", "table_label", "total"],
+		fields=["name", "table_label", "total", "payload"],
 		order_by="creation desc",
 	)
 
 
 def _own_parked(name):
-	row = frappe.db.get_value("Los Andalus Parked Order", name, ["user", "pos_profile"], as_dict=True)
-	if not row or row.user != frappe.session.user:
+	"""Lock and return the user's parked order, or None if it is already gone."""
+	row = frappe.db.get_value(
+		"Los Andalus Parked Order", name, ["user", "pos_profile", "payload"], as_dict=True, for_update=True
+	)
+	if not row:
+		return None
+	if row.user != frappe.session.user:
 		frappe.throw(_("Not your parked order."), frappe.PermissionError)
 	_resolve_pos_profile(row.pos_profile)
+	return row
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def resume_order(name):
 	"""Return a parked order's payload and remove it — it moves back to the register."""
 	_require_login()
-	_own_parked(name)
-	payload = frappe.db.get_value("Los Andalus Parked Order", name, "payload")
+	row = _own_parked(name)
+	if not row:
+		frappe.throw(_("This parked order was already resumed or deleted."), frappe.DoesNotExistError)
 	frappe.delete_doc("Los Andalus Parked Order", name, ignore_permissions=True, force=True)
-	frappe.db.commit()
-	return {"name": name, "payload": json.loads(payload) if payload else None}
+	return {"name": name, "payload": json.loads(row.payload) if row.payload else None}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def discard_parked(name):
-	"""Delete a parked order without resuming it."""
+	"""Delete a parked order without resuming it. Deleting it twice is not an error."""
 	_require_login()
-	_own_parked(name)
-	frappe.delete_doc("Los Andalus Parked Order", name, ignore_permissions=True, force=True)
-	frappe.db.commit()
+	if _own_parked(name):
+		frappe.delete_doc("Los Andalus Parked Order", name, ignore_permissions=True, force=True)
 	return {"name": name}
 
 
@@ -1361,7 +1385,7 @@ def get_shift_summary():
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def close_shift(counted=None):
 	"""Close the open shift: record expected-vs-counted per mode and mark the shift
 	closed (a Los Andalus POS Closing referencing the opening entry). `counted` is an
@@ -1374,6 +1398,9 @@ def close_shift(counted=None):
 	if not shift:
 		frappe.throw(_("No open shift."))
 	_resolve_pos_profile(shift.get("pos_profile"))
+	_serialize("POS Opening Entry", shift["name"])  # no second closing, no sale mid-close
+	if not _open_shift():
+		frappe.throw(_("No open shift."))
 	opening, start, end, sales_total, _count, recon = _shift_reconciliation(shift)
 	stock = _shift_stock(opening, start)
 	# A shift cannot close before the day's stock count (الجرد اليومي) is done.
@@ -1407,7 +1434,6 @@ def close_shift(counted=None):
 	)
 	doc.flags.ignore_permissions = True
 	doc.insert(ignore_permissions=True)
-	frappe.db.commit()
 	return {"name": doc.name, "sales_total": sales_total, "reconciliation": recon, "stock": stock}
 
 
@@ -1450,7 +1476,7 @@ def _branch_invoice(invoice):
 	return doc
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def return_invoice(invoice):
 	"""Create and submit a return (credit note) against a submitted POS invoice —
 	the audit-safe way to undo a sale: the original stays on record, a negative
@@ -1459,6 +1485,7 @@ def return_invoice(invoice):
 	_require_pos_manager()
 	from erpnext.controllers.sales_and_purchase_return import make_return_doc
 
+	_serialize("Sales Invoice", invoice)
 	original = _branch_invoice(invoice)
 	if original.docstatus != 1:
 		frappe.throw(_("Only a submitted invoice can be returned."))
@@ -1466,11 +1493,10 @@ def return_invoice(invoice):
 	return_doc.flags.ignore_permissions = True
 	return_doc.insert(ignore_permissions=True)
 	submit_as_system(return_doc)
-	frappe.db.commit()
 	return {"name": return_doc.name, "return_against": invoice}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def edit_invoice(invoice):
 	"""Cancel a submitted invoice and hand its item lines back to the register so
 	the cashier can re-key and re-submit a corrected order. Supervisor-only —
@@ -1482,6 +1508,7 @@ def edit_invoice(invoice):
 	original pieces/extras structure. The cashier re-applies any customization."""
 	_require_login()
 	_require_pos_manager()
+	_serialize("Sales Invoice", invoice)
 	doc = _branch_invoice(invoice)
 	if doc.docstatus != 1:
 		frappe.throw(_("Only a submitted invoice can be edited."))
@@ -1494,14 +1521,13 @@ def edit_invoice(invoice):
 	table = doc.po_no
 	doc.flags.ignore_permissions = True
 	cancel_as_system(doc)
-	frappe.db.commit()
 	# The corrected order is submitted as an AMENDMENT of this now-cancelled invoice
 	# (submit_order's `amended_from`), so ERPNext names it <original>-1 and the audit
 	# trail links the two instead of leaving an orphan pair.
 	return {"cart": list(merged.values()), "table": table, "amended_from": doc.name}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def cancel_invoice(invoice):
 	"""Void an invoice: cancel it, reversing its stock and GL impact but LEAVING the
 	record. Supervisor-only.
@@ -1510,10 +1536,42 @@ def cancel_invoice(invoice):
 	the cancelled docstatus is the audit trail of what was voided and by whom."""
 	_require_login()
 	_require_pos_manager()
+	_serialize("Sales Invoice", invoice)
 	doc = _branch_invoice(invoice)
 	if doc.docstatus != 1:
 		frappe.throw(_("Only a submitted invoice can be cancelled."))
 	doc.flags.ignore_permissions = True
 	cancel_as_system(doc)
-	frappe.db.commit()
 	return {"name": invoice}
+
+
+def _extra_price_list():
+	return frappe.db.get_value(
+		"POS Profile", {"disabled": 0}, "selling_price_list", order_by="creation asc"
+	) or frappe.db.get_single_value("Selling Settings", "selling_price_list")
+
+
+@frappe.whitelist()
+def get_extra_price(item_code):
+	"""Default price for a paid-extra row on the Item form, from the POS price
+	list. Only a starting value — the row's price stays editable."""
+	frappe.has_permission("Item", "write", throw=True)
+	price_list = _extra_price_list()
+	return flt(frappe.db.get_value("Item Price", {"price_list": price_list, "selling": 1, "item_code": item_code}, "price_list_rate"))
+
+
+def sync_extra_prices(doc, method=None):
+	"""Item Price saved on the POS price list → copy it to every Paid Extras row
+	of that item (overwriting hand-edited rows). Future or expired prices are
+	ignored."""
+	today = getdate()
+	if not doc.selling or doc.price_list != _extra_price_list():
+		return
+	if (doc.valid_from and getdate(doc.valid_from) > today) or (doc.valid_upto and getdate(doc.valid_upto) < today):
+		return
+	frappe.db.set_value(
+		"Los Andalus POS Extra",
+		{"parenttype": "Item", "parentfield": "losand_pos_extras", "item": doc.item_code},
+		"price",
+		flt(doc.price_list_rate),
+	)

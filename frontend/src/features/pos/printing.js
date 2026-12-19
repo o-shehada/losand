@@ -25,7 +25,9 @@ const SETTLE_MS = 250 // let layout/images settle after load
 
 /**
  * Queue a document for printing.
- * @param {{doctype: string, name: string, format?: string, letterhead?: string, role?: "receipt"|"kitchen"}} job
+ * A job with `render(dots)` instead of a document (held orders) resolves to
+ * {image} when dots is given, {html} otherwise, or null when there is nothing to print.
+ * @param {{doctype?: string, name?: string, format?: string, letterhead?: string, role?: "receipt"|"kitchen", render?: Function}} job
  */
 export function printDocument(job) {
   queue.push(job)
@@ -49,25 +51,35 @@ async function next() {
   busy = true
 
   const printer = directPrinterFor(job.role || "receipt")
-  if (printer && job.format) {
+  if (printer && (job.format || job.render)) {
     try {
-      const image = await call("losand.api.printing.get_print_image", {
-        doctype: job.doctype,
-        name: job.name,
-        print_format: job.format,
-        dots: qzSettings.dots,
-        letterhead: job.letterhead || null,
-      })
-      await printImageDirect(printer, image)
+      const image = job.render
+        ? (await job.render(qzSettings.dots))?.image
+        : await call("losand.api.printing.get_print_image", {
+            doctype: job.doctype,
+            name: job.name,
+            print_format: job.format,
+            dots: qzSettings.dots,
+            letterhead: job.letterhead || null,
+          })
+      if (image) await printImageDirect(printer, image)
       return next()
     } catch (e) {
       console.error("Direct (QZ Tray) print failed — falling back to the browser", e)
     }
   }
-  printInBrowser(printviewUrl(job), next)
+  if (!job.render) return printInBrowser({ src: printviewUrl(job) }, next)
+  try {
+    const page = await job.render(null)
+    if (page?.html) return printInBrowser({ srcdoc: page.html }, next)
+  } catch (e) {
+    console.error("POS print failed", e)
+    job.onError?.(e)
+  }
+  next()
 }
 
-function printInBrowser(url, done) {
+function printInBrowser(source, done) {
   const iframe = document.createElement("iframe")
   iframe.setAttribute("aria-hidden", "true")
   iframe.tabIndex = -1
@@ -118,6 +130,6 @@ function printInBrowser(url, done) {
     { once: true },
   )
 
-  iframe.src = url
+  Object.assign(iframe, source)
   document.body.appendChild(iframe)
 }

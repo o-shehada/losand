@@ -230,3 +230,4 @@
 "Save for supervisor review","الحفظ لمراجعة المشرف"
 "Post directly","الاعتماد مباشرةً"
 "What happens when a worker (Manufacturing User, Manufacture Operator) finishes a run. ""Save for supervisor review"": the run is saved as a draft and a Manufacture Supervisor reviews and posts it. ""Post directly"": the worker posts it. Workers never see costs either way.","يحدد هذا الخيار ما يحدث عند إكمال عامل (مستخدم التصنيع أو مشغّل التصنيع) دفعة إنتاج. عند اختيار «الحفظ لمراجعة المشرف»، تُحفظ الدفعة كمسودة ويراجعها مشرف التصنيع ويعتمدها. عند اختيار «الاعتماد مباشرةً»، يعتمدها العامل. تبقى التكاليف مخفية عن العاملين في الحالتين."
+"This parked order was already resumed or deleted.","تم استئناف هذا الطلب المعلّق أو حذفه من قبل."

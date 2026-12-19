@@ -1,6 +1,8 @@
 <script setup>
 import { ref, reactive, computed, onMounted } from "vue"
 import { BRANCH, ar } from "./data"
+import { cleanAmount, padKey } from "./cartMath"
+import NumPad from "./NumPad.vue"
 import { getStocktakeItems, saveStocktake, getWasteItems, saveWaste } from "@/lib/api"
 
 // End-of-shift stocktake: count each item, submit the differences (backend posts
@@ -58,9 +60,42 @@ async function submit() {
 }
 
 function reset() {
+  active.value = null
   Object.keys(counts).forEach((k) => (counts[k] = 0))
   Object.keys(touched).forEach((k) => delete touched[k])
   done.value = null
+}
+
+// ---- Number pad ----
+// The quantity box being typed into; quantities allow 3 decimals (kg).
+const active = ref(null) // { kind: "count" | "waste", item }
+let padFresh = true // the next pad key replaces the value instead of appending
+const isActive = (kind, item) => active.value?.kind === kind && active.value.item.id === item.id
+function pick(kind, item) {
+  if (!isActive(kind, item)) padFresh = true
+  active.value = { kind, item }
+}
+function setQty(kind, id, value) {
+  if (kind === "waste") waste[id] = value
+  else {
+    counts[id] = value
+    touched[id] = true
+  }
+}
+function pressPad(key) {
+  const { kind, item } = active.value
+  const values = kind === "waste" ? waste : counts
+  if (key === "C") {
+    // cleared = not counted, so saving leaves this item's stock alone
+    setQty(kind, item.id, "")
+    if (kind === "count") delete touched[item.id]
+  } else setQty(kind, item.id, padKey(values[item.id], key, padFresh, 3))
+  padFresh = false
+}
+function typeQty(kind, id, event) {
+  event.target.value = cleanAmount(event.target.value, 3)
+  setQty(kind, id, event.target.value)
+  padFresh = false
 }
 
 // ---- الهالك: waste of READY items (burnt burger, spilled sauce) ----
@@ -117,6 +152,7 @@ async function submitWaste() {
 }
 
 function resetWaste() {
+  active.value = null
   Object.keys(waste).forEach((k) => (waste[k] = 0))
   Object.keys(wasteReason).forEach((k) => delete wasteReason[k])
   wasteDone.value = null
@@ -162,7 +198,8 @@ function resetWaste() {
   </div>
 
   <!-- TABLES -->
-  <div class="flex-1 overflow-y-auto flex flex-col gap-4 p-3 md:p-4 [&>*]:flex-shrink-0">
+  <div class="flex-1 min-h-0 flex flex-col sm:flex-row">
+  <div class="flex-1 min-h-0 min-w-0 overflow-y-auto flex flex-col gap-4 p-3 md:p-4 [&>*]:flex-shrink-0">
     <div class="bg-pos-surface rounded-xl2 border border-pos-border shadow-sm flex flex-col overflow-hidden">
       <div class="px-4 py-2.5 border-b border-pos-border flex items-center gap-2 bg-pos-brand-light/40">
         <i class="fa-solid fa-boxes-stacked text-pos-brand text-xs"></i>
@@ -184,13 +221,16 @@ function resetWaste() {
           <div class="col-span-2 text-sm font-bold text-gray-600">{{ ar(it.system_qty) }} {{ it.uom }}</div>
           <div class="col-span-3">
             <input
-              v-model="counts[it.id]"
-              @input="touched[it.id] = true"
-              type="number"
-              min="0"
+              :value="counts[it.id]"
+              @input="typeQty('count', it.id, $event)"
+              @focus="pick('count', it)"
+              @click="pick('count', it)"
+              type="text"
+              inputmode="none"
+              autocomplete="off"
               dir="ltr"
               class="w-24 bg-pos-canvas border rounded-lg px-3 py-2 text-sm font-bold text-center focus:outline-none focus:border-pos-brand min-h-[40px]"
-              :class="touched[it.id] ? 'border-pos-brand/50 text-gray-700' : 'border-pos-border text-pos-muted'"
+              :class="[touched[it.id] ? 'border-pos-brand/50 text-gray-700' : 'border-pos-border text-pos-muted', isActive('count', it) && 'ring-2 ring-pos-brand/40']"
             />
           </div>
           <div class="col-span-2">
@@ -246,13 +286,16 @@ function resetWaste() {
           <div class="col-span-2 text-sm font-bold text-gray-600">{{ ar(p.system_qty) }} {{ p.uom }}</div>
           <div class="col-span-2">
             <input
-              v-model.number="waste[p.id]"
-              type="number"
-              min="0"
-              step="0.001"
+              :value="waste[p.id]"
+              @input="typeQty('waste', p.id, $event)"
+              @focus="pick('waste', p)"
+              @click="pick('waste', p)"
+              type="text"
+              inputmode="none"
+              autocomplete="off"
               dir="ltr"
               class="w-20 bg-pos-canvas border rounded-lg px-3 py-2 text-sm font-bold text-center focus:outline-none min-h-[40px]"
-              :class="overWasted(p) ? 'border-pos-danger text-pos-danger' : wasteQty(p) > 0 ? 'border-pos-danger/50 text-gray-700' : 'border-pos-border text-pos-muted'"
+              :class="[overWasted(p) ? 'border-pos-danger text-pos-danger' : wasteQty(p) > 0 ? 'border-pos-danger/50 text-gray-700' : 'border-pos-border text-pos-muted', isActive('waste', p) && 'ring-2 ring-pos-brand/40']"
             />
           </div>
           <div class="col-span-4">
@@ -275,6 +318,17 @@ function resetWaste() {
         </div>
       </div>
     </div>
+  </div>
+
+
+  <!-- NUMBER PAD, beside the tables while a quantity box is selected -->
+  <aside v-if="active" class="flex-shrink-0 w-full sm:w-64 overflow-y-auto bg-pos-surface border-pos-border border-t sm:border-t-0 sm:border-r p-3 flex flex-col gap-2">
+    <div class="flex items-center justify-between gap-2">
+      <p class="text-sm font-extrabold text-gray-800 truncate">{{ active.item.name }}</p>
+      <button type="button" @click="active = null" class="pos-btn bg-pos-brand text-white text-xs font-extrabold px-4 rounded-lg min-h-[40px]">تم</button>
+    </div>
+    <NumPad @key="pressPad" />
+  </aside>
   </div>
 
   <!-- WASTE SAVED -->

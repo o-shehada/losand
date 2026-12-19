@@ -2,20 +2,10 @@
 import { ref, reactive, computed, onMounted, watch } from "vue"
 import { BRANCH, ar, amount } from "./data"
 import { printDocument } from "./printing"
-import { getPosProducts, previewOrder, submitOrder, checkGiftCard, parkOrder, listParked, resumeParked, discardParked } from "@/lib/api"
+import { getPosProducts, previewOrder, submitOrder, checkGiftCard, parkOrder, listParked, resumeParked, discardParked, printHeld, printKitchenChanges } from "@/lib/api"
 import { pos } from "@/stores/pos"
 import { consumePendingEdit } from "@/stores/pendingEdit"
-import {
-  lineTotal,
-  unitPrice,
-  isUniform,
-  giftApplied as calcGiftApplied,
-  giftRemaining,
-  tenderedTotal,
-  tenderDiff,
-  tenderFill,
-  canGiveChange,
-} from "./cartMath"
+import { lineTotal, unitPrice, isUniform, giftApplied as calcGiftApplied, giftRemaining, tenderedTotal, tenderDiff, tenderFill, canGiveChange, cleanAmount, padKey } from "./cartMath"
 import PosCustomizeSheet from "./PosCustomizeSheet.vue"
 
 const activeCat = ref("all")
@@ -23,6 +13,9 @@ const search = ref("")
 const cart = ref([])
 const discount = ref(0)
 const tableLabel = ref("")
+// Kitchen lines already printed for this order (set from a held order), so only
+// changes are printed after that.
+const sent = ref([])
 // Set when the register was loaded from PosHistory's "edit" (which cancels the
 // original): the invoice this checkout amends. Cleared once it's been submitted.
 const amendedFrom = ref(null)
@@ -147,11 +140,20 @@ function remove(line) {
 function clearCart() {
   cart.value = []
   discount.value = 0
+  sent.value = []
   amendedFrom.value = null // the amend link belongs to this cart only
   gift.card = null
   gift.open = false
   gift.id = ""
   gift.error = ""
+}
+
+// The cashier empties the cart: if the kitchen already got it, tell them to stop.
+function discardCart() {
+  if (sent.value.length) {
+    printDocument(kitchenChangesJob([], [...sent.value], "ملغي", tableLabel.value))
+  }
+  clearCart()
 }
 
 const lineQty = (line) => line.pieces.length
@@ -189,9 +191,9 @@ const total = computed(() =>
     : Math.max(0, localSubtotal.value - Number(discount.value || 0)),
 )
 
-function cartItems() {
+function cartItems(lines = cart.value) {
   const items = []
-  for (const line of cart.value) {
+  for (const line of lines) {
     const item = { item_code: line.id, qty: lineQty(line) }
     if (
       pos.config?.allow_rate_change &&
@@ -292,6 +294,28 @@ const cashTendered = computed(() => canGiveChange(splits.value, modeType))
 // payment screen does.
 function tender(row) {
   row.amount = tenderFill(remaining.value, splits.value, row)
+  pickRow(row)
+}
+
+// On-screen number pad: many POS touch panels never raise an OS keyboard, so
+// the amount fields use inputmode="none" and are typed into from here.
+const PAD_KEYS = ["7", "8", "9", "4", "5", "6", "1", "2", "3", ".", "0", "⌫"]
+const activeMode = ref("")
+let padFresh = true // the next pad key replaces the value instead of appending
+function pickRow(row) {
+  activeMode.value = row.mode_of_payment
+  padFresh = true
+}
+const activeRow = () => splits.value.find((r) => r.mode_of_payment === activeMode.value)
+function pressPad(key) {
+  const row = activeRow()
+  if (!row) return
+  row.amount = key === "C" ? "" : padKey(row.amount, key, padFresh)
+  padFresh = false
+}
+function typeAmount(row, event) {
+  row.amount = event.target.value = cleanAmount(event.target.value)
+  padFresh = false
 }
 
 // Paid add-ons are submitted as real Item rows alongside the base product.
@@ -343,6 +367,7 @@ function openPayment() {
   if (!canCheckout.value) return
   checkoutError.value = ""
   resetSplits()
+  pickRow({ mode_of_payment: defaultPayMode() })
   payOpen.value = true
 }
 
@@ -370,8 +395,9 @@ async function checkout() {
       amended_from: amendedFrom.value,
       request_id: crypto.randomUUID(),
     })
+    // Already printed while held → only the changes; otherwise the full ticket.
+    printDocument(sent.value.length ? kitchenChangesJob(items, [...sent.value], res.name, tableLabel.value) : kitchenTicketJob(res.name))
     printDocument(receiptJob(res.name))
-    printDocument(kitchenTicketJob(res.name))
     payOpen.value = false
     clearCart()
   } catch (e) {
@@ -413,6 +439,7 @@ async function loadHeld() {
 function resetOrder() {
   cart.value = []
   discount.value = 0
+  sent.value = []
   amendedFrom.value = null // parking drops the amend link — snapshot() doesn't carry it
   gift.card = null
   gift.open = false
@@ -423,35 +450,90 @@ function snapshot() {
     table: tableLabel.value,
     cart: JSON.parse(JSON.stringify(cart.value)), // plain data (no fns) → safe clone
     discount: discount.value,
+    sent: [...sent.value],
     gift: gift.card ? { ...gift.card } : null,
   }
 }
 async function parkCurrent() {
   await parkOrder({ payload: snapshot(), table: tableLabel.value, total: total.value })
 }
-async function pauseOrder() {
-  if (!cart.value.length) return
-  await parkCurrent()
-  resetOrder()
-  await loadHeld()
-}
-async function resumeOrder(h) {
-  if (cart.value.length) await parkCurrent() // park the current order first
-  const res = await resumeParked(h.name)
-  const s = res?.payload
-  if (s) {
-    cart.value = s.cart || []
-    discount.value = pos.config?.allow_discount_change ? s.discount || 0 : 0
-    tableLabel.value = s.table || tableLabel.value
-    gift.card = s.gift || null
+// One held-order action at a time: a double tap must not send the request twice.
+let heldBusy = false
+async function heldAction(action) {
+  if (heldBusy) return
+  heldBusy = true
+  checkoutError.value = ""
+  try {
+    await action()
+  } catch (error) {
+    checkoutError.value = error.message
+    showHeld.value = false // show the message, which sits under the panel
+    await loadHeld()
+  } finally {
+    heldBusy = false
   }
-  showHeld.value = false
-  await loadHeld()
 }
-async function dropHeld(h) {
-  await discardParked(h.name)
-  await loadHeld()
+const pauseOrder = () => heldAction(async () => {
+    if (!cart.value.length) return
+    await parkCurrent()
+    resetOrder()
+    await loadHeld()
+})
+const resumeOrder = (h) => heldAction(async () => {
+    if (cart.value.length) {
+      await parkCurrent() // park the current order first
+      resetOrder() // it is held now: a failed resume must not leave a second copy here
+    }
+    const res = await resumeParked(h.name)
+    const s = res?.payload
+    if (s) {
+      cart.value = s.cart || []
+      discount.value = pos.config?.allow_discount_change ? s.discount || 0 : 0
+      tableLabel.value = s.table || tableLabel.value
+      sent.value = s.sent || []
+      gift.card = s.gift || null
+    }
+    showHeld.value = false
+    await loadHeld()
+})
+// Held order → kitchen ticket (only what's new) and the unpaid customer invoice.
+const heldError = ref("")
+function printHeldOrder(h) {
+  heldError.value = ""
+  const s = JSON.parse(h.payload || "{}")
+  const order = {
+    name: h.name,
+    cart: cartItems(s.cart || []),
+    discount: pos.config?.allow_discount_change ? Number(s.discount || 0) : 0,
+  }
+  const onError = (e) => (heldError.value = e.message)
+  let kitchen // rendered once: the server marks it as sent
+  printDocument({
+    role: "kitchen",
+    onError,
+    render: async (dots) => {
+      if (!kitchen) {
+        kitchen = await printHeld({ ...order, kind: "kitchen", dots })
+        await loadHeld()
+      }
+      return kitchen
+    },
+  })
+  printDocument({ role: "receipt", onError, render: (dots) => printHeld({ ...order, kind: "bill", dots }) })
 }
+// Kitchen ticket for the difference between what was printed and `items`.
+function kitchenChangesJob(items, printed, number, table) {
+  return {
+    role: "kitchen",
+    render: (dots) => printKitchenChanges({ cart: items, sent: printed, number, table, dots }),
+  }
+}
+const dropHeld = (h) => heldAction(async () => {
+    const s = JSON.parse(h.payload || "{}")
+    await discardParked(h.name)
+    if (s.sent?.length) printDocument(kitchenChangesJob([], s.sent, h.name, h.table_label))
+    await loadHeld()
+})
 
 // Per-line expand toggle for the per-piece editor list.
 const expanded = reactive({})
@@ -536,11 +618,15 @@ function sheetDone(res) {
         <div v-if="showHeld" class="absolute left-0 top-12 bg-pos-surface border border-pos-border rounded-xl2 shadow-lg z-30 w-72 p-2">
           <p class="text-xs font-extrabold text-gray-700 px-2 py-1.5">الطلبات المعلّقة</p>
           <div v-if="!held.length" class="text-center text-pos-muted text-xs font-semibold py-6">لا توجد طلبات معلّقة</div>
+          <p v-if="heldError" class="text-[11px] text-pos-danger font-bold px-2 pb-1.5">{{ heldError }}</p>
           <div v-else class="flex flex-col gap-1.5 max-h-72 overflow-y-auto">
             <div v-for="h in held" :key="h.name" class="flex items-center gap-2 bg-pos-canvas border border-pos-border rounded-xl px-2.5 py-2">
               <button @click="resumeOrder(h)" class="flex-1 min-w-0 text-right">
                 <p class="text-xs font-bold text-gray-800 leading-tight flex items-center gap-1.5"><i class="fa-solid fa-chair text-pos-brand text-[10px]"></i> {{ h.table_label }}</p>
                 <p class="text-[10px] text-pos-muted font-semibold">{{ formatMoney(h.total) }}</p>
+              </button>
+              <button @click="printHeldOrder(h)" title="طباعة" class="w-9 h-9 flex-shrink-0 rounded-lg border border-pos-border bg-pos-surface text-gray-600 hover:border-pos-brand hover:text-pos-brand transition-colors flex items-center justify-center">
+                <i class="fa-solid fa-print text-xs"></i>
               </button>
               <button @click="resumeOrder(h)" class="text-[11px] font-bold text-pos-brand-dark bg-pos-brand-light border border-pos-brand/25 rounded-lg px-2.5 py-1.5 hover:bg-pos-brand hover:text-white transition-colors">استئناف</button>
               <button @click="dropHeld(h)" class="text-pos-muted hover:text-pos-danger transition-colors px-1"><i class="fa-solid fa-trash text-xs"></i></button>
@@ -818,7 +904,7 @@ function sheetDone(res) {
         </button>
         <div class="grid grid-cols-3 gap-2 mt-2">
           <button
-            @click="clearCart"
+            @click="discardCart"
             :disabled="!cart.length"
             class="col-span-1 pos-btn bg-pos-danger-light border border-pos-danger/30 text-pos-danger text-xs font-bold py-2.5 rounded-xl min-h-[44px] flex items-center justify-center gap-1.5 hover:bg-pos-danger hover:text-white transition-colors disabled:opacity-40"
           >
@@ -851,7 +937,7 @@ function sheetDone(res) {
 
   <!-- Payment -->
   <div v-if="payOpen" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" style="backdrop-filter: blur(4px)" @click.self="payOpen = false">
-    <div class="pos-modal bg-pos-surface rounded-xl2 shadow-2xl border border-pos-border max-w-md w-full flex flex-col max-h-[90vh]">
+    <div class="pos-modal bg-pos-surface rounded-xl2 shadow-2xl border border-pos-border w-full flex flex-col max-h-[90vh]" :class="remaining > 0 ? 'max-w-2xl' : 'max-w-md'">
       <div class="px-5 py-3.5 border-b border-pos-border flex items-center justify-between flex-shrink-0">
         <span class="flex items-center gap-2 font-extrabold text-gray-800">
           <i class="fa-solid fa-cash-register text-pos-brand"></i> الدفع
@@ -861,7 +947,8 @@ function sheetDone(res) {
         </button>
       </div>
 
-      <div class="px-5 py-4 overflow-y-auto flex flex-col gap-4">
+      <div class="px-5 py-4 overflow-y-auto flex flex-col sm:flex-row sm:items-start gap-4">
+        <div class="flex-1 min-w-0 flex flex-col gap-4">
         <!-- Amount due -->
         <div class="bg-pos-brand-light border border-pos-brand/25 rounded-xl2 px-4 py-3 text-center">
           <p class="text-xs font-bold text-pos-brand-dark/70">المطلوب دفعه</p>
@@ -887,12 +974,16 @@ function sheetDone(res) {
               <span class="text-sm font-bold text-gray-800 truncate">{{ payMethods.find((m) => m.key === row.mode_of_payment)?.label }}</span>
             </button>
             <input
-              v-model.number="row.amount"
-              type="number"
-              min="0"
-              step="0.01"
+              :value="row.amount"
+              @input="typeAmount(row, $event)"
+              @focus="pickRow(row)"
+              @click="pickRow(row)"
+              type="text"
+              inputmode="none"
+              autocomplete="off"
               dir="ltr"
-              class="w-28 bg-pos-surface border border-pos-border rounded-lg px-2 py-2 text-sm text-center font-extrabold text-gray-700 focus:outline-none focus:border-pos-brand min-h-[40px]"
+              class="w-28 bg-pos-surface border rounded-lg px-2 py-2 text-base text-center font-extrabold text-gray-700 focus:outline-none min-h-[44px]"
+              :class="activeMode === row.mode_of_payment ? 'border-pos-brand ring-2 ring-pos-brand/40' : 'border-pos-border'"
             />
           </div>
         </div>
@@ -920,6 +1011,23 @@ function sheetDone(res) {
         <p v-if="checkoutError" class="text-[11px] text-pos-danger font-bold flex items-center gap-1.5">
           <i class="fa-solid fa-triangle-exclamation text-[10px]"></i> {{ checkoutError }}
         </p>
+        </div>
+
+        <!-- Number pad for the highlighted amount -->
+        <div v-if="remaining > 0" dir="ltr" data-no-drag-scroll class="grid grid-cols-3 gap-2 w-full sm:w-64 flex-shrink-0">
+          <button
+            v-for="key in PAD_KEYS"
+            :key="key"
+            type="button"
+            @click="pressPad(key)"
+            class="pos-btn bg-pos-canvas border border-pos-border rounded-xl min-h-[56px] text-xl font-extrabold text-gray-800"
+          >
+            {{ key }}
+          </button>
+          <button type="button" @click="pressPad('C')" class="pos-btn col-span-3 bg-pos-canvas border border-pos-border rounded-xl min-h-[44px] text-sm font-extrabold text-pos-danger">
+            مسح
+          </button>
+        </div>
       </div>
 
       <div class="px-5 py-3.5 border-t border-pos-border flex-shrink-0">

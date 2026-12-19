@@ -158,3 +158,11 @@ export async function login(username, password) {
 export async function logout() {
   return call("logout")
 }
+
+export async function printHeld(payload) {
+  return call("losand.api.printing.print_held", payload)
+}
+
+export async function printKitchenChanges(payload) {
+  return call("losand.api.printing.print_kitchen_changes", payload)
+}

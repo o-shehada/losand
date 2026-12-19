@@ -33,3 +33,22 @@ export const tenderFill = (remaining, splits, row) =>
 // outstanding — a customer credit — instead of giving change back.
 export const canGiveChange = (splits, typeOf) =>
   splits.some((r) => Number(r.amount || 0) > 0 && typeOf(r.mode_of_payment) === "Cash")
+
+// --- Payment amount entry (on-screen pad and physical keyboard) ---
+
+// Keeps only a money amount: Arabic digits → Latin, one dot, two decimals.
+export const cleanAmount = (text, decimals = 2) => {
+  const s = String(text ?? "")
+    .replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d))
+    .replace(/[٫,]/g, ".")
+    .replace(/[^\d.]/g, "")
+  const [int, ...rest] = s.split(".")
+  return rest.length ? `${int || "0"}.${rest.join("").slice(0, decimals)}` : int
+}
+
+// One pad key. `fresh` = the field was just picked, so typing replaces its value.
+export const padKey = (value, key, fresh, decimals = 2) => {
+  const current = fresh ? "" : String(value || "")
+  if (key === "⌫") return String(value || "").slice(0, -1)
+  return cleanAmount((current === "0" && key !== "." ? "" : current) + key, decimals)
+}

@@ -50,7 +50,7 @@ web_include_js = "/assets/losand/js/wiki_rtl.js"
 # page_js = {"page" : "public/js/file.js"}
 
 # include js in doctype views
-# doctype_js = {"doctype" : "public/js/doctype.js"}
+doctype_js = {"Item": "public/js/item.js"}
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
@@ -287,4 +287,5 @@ auth_hooks = ["losand.pos_routing.route_cashier"]
 
 doc_events = {
 	"Item": {"validate": "losand.setup.pos_notes_addons.validate_item_extras"},
+	"Item Price": {"on_update": "losand.api.pos.sync_extra_prices"},
 }

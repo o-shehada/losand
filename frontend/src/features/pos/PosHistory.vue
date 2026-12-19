@@ -106,6 +106,7 @@ async function doCancel(invoice) {
   actionError.value = ""
   try {
     await cancelInvoice(invoice)
+    printInvoice(invoice) // same receipt, stamped ملغية by the print format
     confirming.value = null
     await load()
   } catch (e) {

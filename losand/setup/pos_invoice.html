@@ -81,6 +81,7 @@
   .la-r table.head td { vertical-align: middle !important; }
   .la-r table.head td.logo { width: 13mm; }
   .la-r table.head img { display: block; width: 13mm; height: auto; }
+  .la-r .void { border: 3px solid #000; margin: 1.5mm 0; font-size: 24px; font-weight: 800; }
   .la-r .title { font-size: 13px; font-weight: bold; }
   .la-r .meta td { font-size: 11px; line-height: 1.3; padding: 0.3mm 0 !important; }
   .la-r .item td { padding-top: 0.8mm !important; }
@@ -111,10 +112,14 @@
     </tr>
   </table>
 
+  {# Cancelled invoice: the same receipt, stamped so it can't pass for a sale. #}
+  {% if doc.docstatus == 2 %}<div class="c void">ملغية</div>{% endif %}
+  {% if unpaid %}<div class="c void">غير مدفوعة</div>{% endif %}
+
   <div class="hr"></div>
 
   <table class="meta">
-    <tr><td>رقم الفاتورة</td><td class="l b">{{ short_no }}</td></tr>
+    <tr><td>{{ "رقم الطلب" if unpaid else "رقم الفاتورة" }}</td><td class="l b">{{ short_no }}</td></tr>
     <tr>
       <td>التاريخ</td>
       <td class="l">{{ doc.get_formatted("posting_date") }} — {{ t12(doc.posting_time) }}</td>

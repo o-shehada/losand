@@ -55,5 +55,8 @@ def _publish(name, filename):
 
 def run():
 	names = [_publish(name, filename) for name, filename in FORMATS.items()]
+	# Frappe refuses to print cancelled documents by default; the POS prints a
+	# cancelled receipt (stamped ملغية) when a supervisor voids an invoice.
+	frappe.db.set_single_value("Print Settings", "allow_print_for_cancelled", 1)
 	frappe.db.commit()
 	return {"names": names}

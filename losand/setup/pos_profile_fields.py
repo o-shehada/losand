@@ -66,6 +66,22 @@ def run():
 		},
 		ignore_validate=True,
 	)
+	# Drives the register's tabs (losand.api.pos.get_products). Created only when
+	# missing, so a field already placed by hand keeps its position.
+	if not frappe.db.exists("Custom Field", {"dt": "Item", "fieldname": "custom_final_product_classification"}):
+		create_custom_fields(
+			{
+				"Item": [
+					{
+						"fieldname": "custom_final_product_classification",
+						"label": "Final Product Classification",
+						"fieldtype": "Link",
+						"options": "Final Product Classification",
+						"insert_after": "item_group",
+					}
+				]
+			}
+		)
 	for fieldname in DROPPED_FIELDS:
 		name = frappe.db.get_value("Custom Field", {"dt": "POS Profile", "fieldname": fieldname})
 		if name:
